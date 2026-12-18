@@ -7,6 +7,9 @@
 package app
 
 import (
+	"sync"
+	"sync/atomic"
+
 	"fyne.io/fyne/v2/internal/async"
 	"fyne.io/fyne/v2/internal/driver/mobile/event/lifecycle"
 	"fyne.io/fyne/v2/internal/driver/mobile/gl"
@@ -82,6 +85,7 @@ var theApp = &app{
 	lifecycleStage: lifecycle.StageDead,
 	publish:        make(chan struct{}),
 	publishResult:  make(chan PublishResult),
+	bgCh:           make(chan struct{}),
 }
 
 func init() {
@@ -98,6 +102,40 @@ type app struct {
 
 	glctx  gl.Context
 	worker gl.Worker
+
+	bgMu         sync.Mutex
+	backgrounded atomic.Bool
+	bgCh         chan struct{}
+}
+
+// IsBackgrounded reports whether the platform has moved the app into the
+// background and paused GPU rendering (iOS).
+func IsBackgrounded() bool {
+	return theApp.backgrounded.Load()
+}
+
+func (a *app) setBackgrounded(bg bool) {
+	a.bgMu.Lock()
+	prev := a.backgrounded.Swap(bg)
+	if bg && !prev {
+		close(a.bgCh)
+	} else if !bg && prev {
+		a.bgCh = make(chan struct{})
+	}
+	a.bgMu.Unlock()
+	if bg {
+		resetPainting()
+	}
+	if a.worker != nil {
+		a.worker.SetDropped(bg)
+	}
+}
+
+func (a *app) currentBgCh() <-chan struct{} {
+	a.bgMu.Lock()
+	ch := a.bgCh
+	a.bgMu.Unlock()
+	return ch
 }
 
 func (a *app) Events() <-chan any {
@@ -109,6 +147,15 @@ func (a *app) Send(event any) {
 }
 
 func (a *app) Publish() PublishResult {
+	a.bgMu.Lock()
+	if a.backgrounded.Load() {
+		a.bgMu.Unlock()
+		resetPainting()
+		return PublishResult{}
+	}
+	bgCh := a.bgCh
+	a.bgMu.Unlock()
+
 	// gl.Flush is a lightweight (on modern GL drivers) blocking call
 	// that ensures all GL functions pending in the gl package have
 	// been passed onto the GL driver before the app package attempts
@@ -117,8 +164,19 @@ func (a *app) Publish() PublishResult {
 	// This enforces that the final receive (for this paint cycle) on
 	// gl.WorkAvailable happens before the send on endPaint.
 	a.glctx.Flush()
-	a.publish <- struct{}{}
-	return <-a.publishResult
+	select {
+	case a.publish <- struct{}{}:
+	case <-bgCh:
+		resetPainting()
+		return PublishResult{}
+	}
+	select {
+	case res := <-a.publishResult:
+		return res
+	case <-bgCh:
+		resetPainting()
+		return PublishResult{}
+	}
 }
 
 func (a *app) Filter(event any) any {

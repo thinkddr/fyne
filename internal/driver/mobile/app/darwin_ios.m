@@ -13,6 +13,7 @@
 #import <UIKit/UIKit.h>
 #import <MobileCoreServices/MobileCoreServices.h>
 #import <GLKit/GLKit.h>
+#import <OpenGLES/ES2/gl.h>
 #import <UserNotifications/UserNotifications.h>
 #import <BackgroundTasks/BackgroundTasks.h>
 #import <objc/runtime.h>
@@ -21,6 +22,8 @@ struct utsname sysInfo;
 
 @interface GoAppAppController : GLKViewController<UIContentContainer, GLKViewDelegate>
 - (void)updateGeometry;
+- (void)pauseRendering;
+- (void)resumeRendering;
 @end
 
 @interface GoInputView : UITextField<UITextFieldDelegate>
@@ -124,7 +127,7 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 	dispatch_async(dispatch_get_main_queue(), ^{
 		BGTask *task = (BGTask *)CFBridgingRelease((CFTypeRef)handle);
 		scheduleBackgroundRefresh(next);
-		[task setTaskCompleted:ok ? YES : NO];
+		[task setTaskCompletedWithSuccess:ok ? YES : NO];
 	});
 }
 
@@ -153,6 +156,9 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 	registerBackgroundRefresh();
 	// Without a scene yet: UIKit launched the app for background work if the state is
 	// background now. Protected data is unavailable when it launched with the device locked.
+	if (application.applicationState == UIApplicationStateBackground) {
+		enterBackground();
+	}
 	launchFinished(application.applicationState == UIApplicationStateBackground, application.isProtectedDataAvailable);
 	return YES;
 }
@@ -191,7 +197,7 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 }
 
 - (UISceneConfiguration *)application:(UIApplication *)application configurationForConnectingSceneSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
-	UISceneConfiguration *config = [[UISceneConfiguration alloc] initWithName:@"Default" sessionRole:session.role];
+	UISceneConfiguration *config = [[[UISceneConfiguration alloc] initWithName:@"Default" sessionRole:session.role] autorelease];
 	config.delegateClass = [GoAppSceneDelegate class];
 	return config;
 }
@@ -215,7 +221,12 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 	return NO;
 }
 
+- (void)applicationWillEnterForeground:(UIApplication *)application {
+	[self.controller resumeRendering];
+}
+
 - (void)applicationDidBecomeActive:(UIApplication * )application {
+	[self.controller resumeRendering];
 	lifecycleFocused();
 }
 
@@ -224,6 +235,7 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 }
 
 - (void)applicationDidEnterBackground:(UIApplication *)application {
+	[self.controller pauseRendering];
 	lifecycleAlive();
 	scheduleBackgroundRefresh(backgroundRefreshInterval());
 }
@@ -271,25 +283,26 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 		return;
 	}
 	GoAppAppDelegate *app = (GoAppAppDelegate *)[UIApplication sharedApplication].delegate;
-	self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-	app.controller = [[GoAppAppController alloc] initWithNibName:nil bundle:nil];
+	self.window = [[[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene] autorelease];
+	app.controller = [[[GoAppAppController alloc] initWithNibName:nil bundle:nil] autorelease];
 	self.window.rootViewController = app.controller;
 	app.window = self.window;
-	[self.window makeKeyAndVisible];
-
-	// update insets once key window is set
-	[app.controller updateGeometry];
 
 	// UIKit can connect a scene that is not in the foreground (a system request during
-	// background work): nobody is looking, so what waits for a user interface waits
-	// for the scene's first foreground, and its URLs after it.
+	// background work): nobody is looking, so GPU rendering stays paused and what waits
+	// for a user interface, and the scene's URLs after it, wait for its first foreground.
 	// A regular launch connects the scene still unattached and brings it to the
 	// foreground right after, so it also goes through here.
 	UISceneActivationState state = scene.activationState;
 	if (state != UISceneActivationStateForegroundActive && state != UISceneActivationStateForegroundInactive) {
+		[app.controller pauseRendering];
 		self.pendingConnection = connectionOptions;
 		return;
 	}
+	[app.controller resumeRendering];
+	[self.window makeKeyAndVisible];
+	// update insets once key window is set
+	[app.controller updateGeometry];
 	[self goScene:scene connectWithOptions:connectionOptions];
 }
 
@@ -316,6 +329,12 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 }
 
 - (void)sceneWillEnterForeground:(UIScene *)scene {
+	GoAppAppDelegate *app = (GoAppAppDelegate *)[UIApplication sharedApplication].delegate;
+	[app.controller resumeRendering];
+	if (self.window != nil && !self.window.isKeyWindow) {
+		[self.window makeKeyAndVisible];
+		[app.controller updateGeometry];
+	}
 	[self connectPendingScene:scene];
 }
 
@@ -334,6 +353,12 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 }
 
 - (void)sceneDidBecomeActive:(UIScene *)scene {
+	GoAppAppDelegate *app = (GoAppAppDelegate *)[UIApplication sharedApplication].delegate;
+	[app.controller resumeRendering];
+	if (self.window != nil && !self.window.isKeyWindow) {
+		[self.window makeKeyAndVisible];
+		[app.controller updateGeometry];
+	}
 	[self connectPendingScene:scene];
 	lifecycleFocused();
 }
@@ -343,6 +368,8 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 }
 
 - (void)sceneDidEnterBackground:(UIScene *)scene {
+	GoAppAppDelegate *app = (GoAppAppDelegate *)[UIApplication sharedApplication].delegate;
+	[app.controller pauseRendering];
 	lifecycleAlive();
 	scheduleBackgroundRefresh(backgroundRefreshInterval());
 }
@@ -351,6 +378,7 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 @interface GoAppAppController ()
 @property (strong, nonatomic) EAGLContext *context;
 @property (strong, nonatomic) GLKView *glview;
+@property (strong, nonatomic) CADisplayLink *displayLink;
 @property (strong, nonatomic) GoInputView *inputView;
 @property (nonatomic) CGRect keyboardFrame;
 @end
@@ -395,8 +423,34 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 	//self.preferredFramesPerSecond = 0;
 
     self.glview.enableSetNeedsDisplay = NO;
-    CADisplayLink* displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(render:)];
-    [displayLink addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSDefaultRunLoopMode];
+    self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(render:)];
+    self.displayLink.paused = (isBackgrounded() || [UIApplication sharedApplication].applicationState == UIApplicationStateBackground);
+    [self.displayLink addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSDefaultRunLoopMode];
+}
+
+- (void)pauseRendering {
+	self.displayLink.paused = YES;
+	enterBackground();
+	if (self.context != nil) {
+		// Apple TN2277: finish all submitted OpenGL ES commands and detach the context
+		// before returning from the background transition so iOS does not kill the
+		// app with gpus_ReturnNotPermittedKillClient on suspend.
+		if ([EAGLContext setCurrentContext:self.context]) {
+			glFinish();
+			[EAGLContext setCurrentContext:nil];
+		}
+	}
+}
+
+- (void)resumeRendering {
+	leaveBackground();
+	self.displayLink.paused = NO;
+}
+
+- (void)dealloc {
+	[self.displayLink invalidate];
+	self.displayLink = nil;
+	[super dealloc];
 }
 
 - (void)updateGeometry {
@@ -452,12 +506,18 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 }
 
 - (void)render:(CADisplayLink*)displayLink {
+    if (self.displayLink.paused || isBackgrounded() || [UIApplication sharedApplication].applicationState == UIApplicationStateBackground) {
+        return;
+    }
     if (needsDraw()) {
         [self.glview display];
     }
 }
 
 - (void)glkView:(GLKView *)view drawInRect:(CGRect)rect {
+    if (isBackgrounded() || [UIApplication sharedApplication].applicationState == UIApplicationStateBackground) {
+        return;
+    }
     drawloop();
 }
 
@@ -561,8 +621,14 @@ void makeCurrentContext(GLintptr context) {
 }
 
 void swapBuffers(GLintptr context) {
+	if (isBackgrounded()) {
+		return;
+	}
 	__block EAGLContext* ctx = (EAGLContext*)context;
 	dispatch_sync(dispatch_get_main_queue(), ^{
+		if (isBackgrounded() || [UIApplication sharedApplication].applicationState == UIApplicationStateBackground) {
+			return;
+		}
 		[EAGLContext setCurrentContext:ctx];
 		[ctx presentRenderbuffer:GL_RENDERBUFFER];
 	});
@@ -577,8 +643,10 @@ uint64_t threadID() {
 }
 
 bool isDark() {
-    UIViewController *rootVC = [[[[UIApplication sharedApplication] delegate] window] rootViewController];
-    return rootVC.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    UIWindow *window = [[[UIApplication sharedApplication] delegate] window];
+    UIViewController *rootVC = window.rootViewController;
+    UITraitCollection *traits = rootVC != nil ? rootVC.traitCollection : [UITraitCollection currentTraitCollection];
+    return traits.userInterfaceStyle == UIUserInterfaceStyleDark;
 }
 
 #define DEFAULT_KEYBOARD_CODE 0
@@ -586,10 +654,12 @@ bool isDark() {
 #define NUMBER_KEYBOARD_CODE 2
 
 void showKeyboard(int keyboardType) {
-    GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
-    GoInputView *view = appDelegate.controller.inputView;
-
     dispatch_async(dispatch_get_main_queue(), ^{
+        GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
+        GoInputView *view = appDelegate.controller.inputView;
+        if (view == nil) {
+            return;
+        }
         switch (keyboardType)
         {
             case DEFAULT_KEYBOARD_CODE:
@@ -613,15 +683,14 @@ void showKeyboard(int keyboardType) {
         // refresh settings if keyboard is already open
         [view reloadInputViews];
 
-        BOOL ret = [view becomeFirstResponder];
+        [view becomeFirstResponder];
     });
 }
 
 void hideKeyboard() {
-    GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
-    GoInputView *view = appDelegate.controller.inputView;
-
     dispatch_async(dispatch_get_main_queue(), ^{
+        GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
+        GoInputView *view = appDelegate.controller.inputView;
         [view resignFirstResponder];
     });
 }
@@ -659,37 +728,42 @@ NSMutableArray *docTypesForMimeExts(char *mimes, char *exts) {
 }
 
 void showFileOpenPicker(char* mimes, char *exts) {
-    GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
-
-    NSMutableArray *docTypes = docTypesForMimeExts(mimes, exts);
-
-    UIDocumentPickerViewController *documentPicker = [[UIDocumentPickerViewController alloc]
-        initWithDocumentTypes:docTypes inMode:UIDocumentPickerModeOpen];
-    documentPicker.delegate = (id) appDelegate;
+    // Copy C strings before returning to Go (which frees them via defer C.free),
+    // and construct/present UIKit objects strictly on the main thread.
+    NSMutableArray *docTypes = [docTypesForMimeExts(mimes, exts) retain];
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        [appDelegate.controller presentViewController:documentPicker animated:YES completion:nil];
+        GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
+        if (appDelegate.controller != nil) {
+            UIDocumentPickerViewController *documentPicker = [[[UIDocumentPickerViewController alloc]
+                initWithDocumentTypes:docTypes inMode:UIDocumentPickerModeOpen] autorelease];
+            documentPicker.delegate = (id) appDelegate;
+            [appDelegate.controller presentViewController:documentPicker animated:YES completion:nil];
+        }
+        [docTypes release];
     });
 }
 
 void showFileSavePicker(char* mimes, char *exts) {
-    GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
-
-    NSMutableArray *docTypes = docTypesForMimeExts(mimes, exts);
+    NSMutableArray *docTypes = [docTypesForMimeExts(mimes, exts) retain];
 
     NSURL *temporaryDirectoryURL = [NSURL fileURLWithPath: NSTemporaryDirectory() isDirectory: YES];
-    NSURL *temporaryFileURL = [temporaryDirectoryURL URLByAppendingPathComponent:@"filename"];
+    NSURL *temporaryFileURL = [[temporaryDirectoryURL URLByAppendingPathComponent:@"filename"] retain];
 
     char* bytes = "\n";
     NSData *data = [NSData dataWithBytes:bytes length:1];
-    BOOL ok = [data writeToURL:temporaryFileURL atomically:YES];
-
-    UIDocumentPickerViewController *documentPicker = [[UIDocumentPickerViewController alloc]
-        initWithURL:temporaryFileURL inMode:UIDocumentPickerModeMoveToService];
-    documentPicker.delegate = (id) appDelegate;
+    [data writeToURL:temporaryFileURL atomically:YES];
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        [appDelegate.controller presentViewController:documentPicker animated:YES completion:nil];
+        GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
+        if (appDelegate.controller != nil) {
+            UIDocumentPickerViewController *documentPicker = [[[UIDocumentPickerViewController alloc]
+                initWithURL:temporaryFileURL inMode:UIDocumentPickerModeMoveToService] autorelease];
+            documentPicker.delegate = (id) appDelegate;
+            [appDelegate.controller presentViewController:documentPicker animated:YES completion:nil];
+        }
+        [temporaryFileURL release];
+        [docTypes release];
     });
 }
 

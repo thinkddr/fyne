@@ -7,8 +7,11 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"fyne.io/fyne/v2/internal/driver/mobile/gl"
 )
 
 func TestFirstSceneRunsAtOnceWithoutScenes(t *testing.T) {
@@ -250,7 +253,7 @@ func TestIOSBackgroundRefreshBridge(t *testing.T) {
 		"backgroundRefreshReceived(handle);",
 		"backgroundRefreshStarted(handle)",
 		"backgroundRefreshExpired(handle)",
-		"[task setTaskCompleted:ok ? YES : NO]",
+		"[task setTaskCompletedWithSuccess:ok ? YES : NO]",
 		"BGAppRefreshTaskRequest alloc",
 		"submitTaskRequest:request error:&error",
 		"launchFinished(application.applicationState == UIApplicationStateBackground, application.isProtectedDataAvailable)",
@@ -318,10 +321,89 @@ func TestIOSBackgroundRefreshBridge(t *testing.T) {
 		"-framework BackgroundTasks", "background.waitsForScene = true",
 		"//export sceneWillConnect", "//export launchFinished", "//export protectedDataChanged",
 		"//export backgroundRefreshInterval", "//export backgroundRefreshReceived", "//export backgroundRefreshStarted", "//export backgroundRefreshExpired",
+		"//export enterBackground", "//export leaveBackground", "//export isBackgrounded",
 		"C.completeBackgroundRefresh(task",
 	} {
 		if !strings.Contains(g, required) {
 			t.Errorf("darwin_ios.go is missing %q", required)
 		}
+	}
+}
+
+// iOS terminates any app that submits OpenGL ES work after returning from
+// didEnterBackground (gpus_ReturnNotPermittedKillClient) or sends an invalid
+// BGTask selector. Pin every guard in darwin_ios.m and verify Publish unblocks.
+func TestIOSBackgroundRenderingSafetyContracts(t *testing.T) {
+	m := string(iosGeometrySource(t, "darwin_ios.m"))
+	if strings.Contains(m, "setTaskCompleted:") {
+		t.Error("darwin_ios.m must call setTaskCompletedWithSuccess:, not nonexistent setTaskCompleted:")
+	}
+	for _, required := range []string{
+		"#import <OpenGLES/ES2/gl.h>",
+		"self.displayLink.paused = YES;",
+		"glFinish();",
+		"[EAGLContext setCurrentContext:nil];",
+		"[app.controller pauseRendering];",
+		"[app.controller resumeRendering];",
+		"[self.controller pauseRendering];",
+		"[self.controller resumeRendering];",
+	} {
+		if !strings.Contains(m, required) {
+			t.Errorf("darwin_ios.m is missing background GPU guard %q", required)
+		}
+	}
+	renderFn := sourceSection(t, m, "- (void)render:(CADisplayLink*)displayLink", "- (void)glkView:")
+	if !strings.Contains(renderFn, "UIApplicationStateBackground") || !strings.Contains(renderFn, "isBackgrounded()") {
+		t.Error("render: must refuse to draw when backgrounded")
+	}
+	glkFn := sourceSection(t, m, "- (void)glkView:(GLKView *)view drawInRect:", "#define TOUCH_TYPE_BEGIN")
+	if !strings.Contains(glkFn, "UIApplicationStateBackground") || !strings.Contains(glkFn, "isBackgrounded()") {
+		t.Error("glkView:drawInRect: must refuse to enter drawloop when backgrounded")
+	}
+}
+
+type fakeGL struct {
+	gl.Context
+	dropped atomic.Bool
+}
+
+func (f *fakeGL) Flush()                         {}
+func (f *fakeGL) WorkAvailable() <-chan struct{} { return nil }
+func (f *fakeGL) DoWork()                        {}
+func (f *fakeGL) HasWork() bool                  { return false }
+func (f *fakeGL) SetDropped(drop bool)           { f.dropped.Store(drop) }
+
+func TestPublishUnblocksOnEnterBackground(t *testing.T) {
+	fg := &fakeGL{}
+	a := &app{
+		publish:       make(chan struct{}),
+		publishResult: make(chan PublishResult),
+		bgCh:          make(chan struct{}),
+		glctx:         fg,
+		worker:        fg,
+	}
+
+	done := make(chan PublishResult, 1)
+	go func() {
+		done <- a.Publish()
+	}()
+
+	time.Sleep(10 * time.Millisecond)
+	a.setBackgrounded(true)
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Publish() deadlocked after entering background")
+	}
+	if !fg.dropped.Load() {
+		t.Fatal("setBackgrounded(true) did not put the GL worker in drop mode")
+	}
+
+	// Publishing while already backgrounded returns immediately.
+	a.Publish()
+	a.setBackgrounded(false)
+	if fg.dropped.Load() {
+		t.Fatal("setBackgrounded(false) did not restore the GL worker from drop mode")
 	}
 }

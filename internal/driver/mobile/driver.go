@@ -62,6 +62,7 @@ type driver struct {
 	onConfigChanged func(*Configuration)
 	painting        bool
 	lastPaintSent   time.Time
+	drawTicker      *time.Ticker
 	running         bool
 	queuedFuncs     *async.UnboundedChan[func()]
 }
@@ -193,7 +194,12 @@ func (d *driver) Run() {
 		})
 
 		draw := time.NewTicker(time.Second / 60)
+		// Start stopped: before StageVisible (e.g. iOS background launch without a
+		// scene), waking at 60 Hz burns background CPU budget for nothing.
+		draw.Stop()
+		d.drawTicker = draw
 		defer func() {
+			draw.Stop()
 			l := fyne.CurrentApp().Lifecycle().(*intapp.Lifecycle)
 
 			// exhaust the event queue
@@ -318,12 +324,18 @@ func (d *driver) handleLifecycle(e lifecycle.Event, w *window) {
 	switch e.Crosses(lifecycle.StageVisible) {
 	case lifecycle.CrossOn:
 		d.glctx, _ = e.DrawContext.(gl.Context)
+		if d.drawTicker != nil {
+			d.drawTicker.Reset(time.Second / 60)
+		}
 		// this is a fix for some android phone to prevent the app from being drawn as a blank screen after being pushed in the background
 		c.Content().Refresh()
 
 		d.sendPaintEvent()
 	case lifecycle.CrossOff:
 		d.glctx = nil
+		if d.drawTicker != nil {
+			d.drawTicker.Stop()
+		}
 	}
 	switch e.Crosses(lifecycle.StageFocused) {
 	case lifecycle.CrossOn: // foregrounding
@@ -332,14 +344,12 @@ func (d *driver) handleLifecycle(e lifecycle.Event, w *window) {
 		}
 	case lifecycle.CrossOff: // will enter background
 		if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
-			if d.glctx == nil {
-				return
+			if d.glctx != nil && !app.IsBackgrounded() {
+				s := fyne.NewSize(float32(d.currentSize.WidthPx)/c.scale, float32(d.currentSize.HeightPx)/c.scale)
+				app.BeginPaint()
+				d.paintWindow(w, s)
+				d.app.Publish()
 			}
-
-			s := fyne.NewSize(float32(d.currentSize.WidthPx)/c.scale, float32(d.currentSize.HeightPx)/c.scale)
-			app.BeginPaint()
-			d.paintWindow(w, s)
-			d.app.Publish()
 		}
 		if f := fyne.CurrentApp().Lifecycle().(*intapp.Lifecycle).OnExitedForeground(); f != nil {
 			f()

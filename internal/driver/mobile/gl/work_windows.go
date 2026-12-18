@@ -25,6 +25,8 @@ func (ctx *context) WorkAvailable() <-chan struct{} { return ctx.workAvailable }
 
 func (ctx *context) HasWork() bool { return len(ctx.work) > 0 }
 
+func (ctx *context) SetDropped(bool) {}
+
 type context3 struct {
 	*context
 }

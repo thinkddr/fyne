@@ -161,7 +161,9 @@ func updateConfig(width, height, orientation, top, bottom, left, right int32) {
 		Orientation:   o,
 		DarkMode:      bool(C.isDark()),
 	}
-	theApp.events.In() <- paint.Event{External: true}
+	if !theApp.backgrounded.Load() {
+		theApp.events.In() <- paint.Event{External: true}
+	}
 }
 
 // touchIDs is the current active touches. The position in the array
@@ -242,13 +244,38 @@ var painting atomic.Bool
 // BeginPaint records that the driver is about to queue a frame's GL calls and
 // will follow them with a Publish.
 func BeginPaint() {
+	if theApp.backgrounded.Load() {
+		return
+	}
 	painting.Store(true)
+}
+
+func resetPainting() {
+	painting.Store(false)
+}
+
+//export enterBackground
+func enterBackground() {
+	theApp.setBackgrounded(true)
+}
+
+//export leaveBackground
+func leaveBackground() {
+	theApp.setBackgrounded(false)
+}
+
+//export isBackgrounded
+func isBackgrounded() C.bool {
+	return C.bool(theApp.backgrounded.Load())
 }
 
 // needsDraw reports whether the UI thread has pending changes to draw.
 //
 //export needsDraw
 func needsDraw() C.int {
+	if theApp.backgrounded.Load() {
+		return 0
+	}
 	if painting.Load() || theApp.worker.HasWork() {
 		return 1
 	}
@@ -257,22 +284,37 @@ func needsDraw() C.int {
 
 //export drawloop
 func drawloop() {
+	if theApp.backgrounded.Load() {
+		painting.Store(false)
+		return
+	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
+	bgCh := theApp.currentBgCh()
 	workAvailable := theApp.worker.WorkAvailable()
 	for {
+		if theApp.backgrounded.Load() {
+			painting.Store(false)
+			return
+		}
 		theApp.worker.DoWork() // returns straight away when nothing is queued
 
-		if !painting.Load() {
+		if !painting.Load() || theApp.backgrounded.Load() {
 			return // no frame is coming, so hand the thread back to UIKit
 		}
 
 		select {
+		case <-bgCh:
+			painting.Store(false)
+			return
 		case <-workAvailable: // loop round and run it
 		case <-theApp.publish:
 			painting.Store(false)
-			theApp.publishResult <- PublishResult{}
+			select {
+			case theApp.publishResult <- PublishResult{}:
+			case <-bgCh:
+			}
 			return
 		}
 	}

@@ -43,6 +43,7 @@ uintptr_t process(struct fnargs* cargs, char* parg0, char* parg1, char* parg2, i
 import "C"
 
 import (
+	"sync"
 	"sync/atomic"
 	"unsafe"
 )
@@ -81,11 +82,38 @@ type context struct {
 
 	cargs [workbufLen]C.struct_fnargs
 	parg  [workbufLen]*C.char
+
+	// Background drop mode (iOS): when true, queued and future GL calls are
+	// discarded immediately and any blocked enqueue is unblocked via dropCh.
+	dropMu  sync.Mutex
+	dropped atomic.Bool
+	dropCh  chan struct{}
 }
 
 func (ctx *context) WorkAvailable() <-chan struct{} { return ctx.workAvailable }
 
-func (ctx *context) HasWork() bool { return len(ctx.work) > 0 }
+func (ctx *context) HasWork() bool { return !ctx.dropped.Load() && len(ctx.work) > 0 }
+
+func (ctx *context) SetDropped(drop bool) {
+	ctx.dropMu.Lock()
+	prev := ctx.dropped.Swap(drop)
+	if drop && !prev {
+		close(ctx.dropCh)
+	} else if !drop && prev {
+		ctx.dropCh = make(chan struct{})
+	}
+	ctx.dropMu.Unlock()
+	if drop {
+		for {
+			select {
+			case <-ctx.work:
+			default:
+				ctx.consumerIdle.Store(true)
+				return
+			}
+		}
+	}
+}
 
 func (ctx *context) signal() {
 	if !ctx.consumerIdle.CompareAndSwap(true, false) {
@@ -117,6 +145,7 @@ func NewContext() (Context, Worker) {
 		workAvailable: make(chan struct{}, 1),
 		work:          make(chan call, workQueueLen),
 		retvalue:      make(chan C.uintptr_t),
+		dropCh:        make(chan struct{}),
 	}
 	glctx.consumerIdle.Store(true)
 	if C.GLES_VERSION == "GL_ES_2_0" {
@@ -132,18 +161,41 @@ func Version() string {
 }
 
 func (ctx *context) enqueue(c call) uintptr {
-	ctx.work <- c
+	ctx.dropMu.Lock()
+	if ctx.dropped.Load() {
+		ctx.dropMu.Unlock()
+		return 0
+	}
+	dropCh := ctx.dropCh
+	ctx.dropMu.Unlock()
+
+	select {
+	case ctx.work <- c:
+	case <-dropCh:
+		return 0
+	}
 	ctx.signal()
 
 	if c.blocking {
-		return uintptr(<-ctx.retvalue)
+		select {
+		case ret := <-ctx.retvalue:
+			return uintptr(ret)
+		case <-dropCh:
+			return 0
+		}
 	}
 	return 0
 }
 
 func (ctx *context) DoWork() {
+	if ctx.dropped.Load() {
+		return
+	}
 	queue := make([]call, 0, workbufLen)
 	for {
+		if ctx.dropped.Load() {
+			return
+		}
 		// Wait until at least one piece of work is ready.
 		// Accumulate work until a piece is marked as blocking.
 		select {
@@ -167,6 +219,9 @@ func (ctx *context) DoWork() {
 			}
 		}
 
+		if ctx.dropped.Load() {
+			return
+		}
 		// Process the queued GL functions.
 		for i, q := range queue {
 			ctx.cargs[i] = *(*C.struct_fnargs)(unsafe.Pointer(&q.args))
@@ -177,7 +232,13 @@ func (ctx *context) DoWork() {
 		// Cleanup and signal.
 		queue = queue[:0]
 		if blocking {
-			ctx.retvalue <- ret
+			ctx.dropMu.Lock()
+			dropCh := ctx.dropCh
+			ctx.dropMu.Unlock()
+			select {
+			case ctx.retvalue <- ret:
+			case <-dropCh:
+			}
 		}
 	}
 }

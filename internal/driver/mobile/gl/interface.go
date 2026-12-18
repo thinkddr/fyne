@@ -314,4 +314,10 @@ type Worker interface {
 
 	// HasWork reports whether any OpenGL calls are queued.
 	HasWork() bool
+
+	// SetDropped discards queued and subsequent OpenGL calls without executing
+	// them and unblocks any caller waiting on a blocking call. Used when iOS
+	// transitions to the background so no GPU commands run while suspended and
+	// no goroutine deadlocks waiting on the paused display link.
+	SetDropped(bool)
 }

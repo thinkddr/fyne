@@ -15,6 +15,7 @@ func newTestContext() *context {
 	ctx := &context{
 		workAvailable: make(chan struct{}, 1),
 		work:          make(chan call, workQueueLen),
+		dropCh:        make(chan struct{}),
 	}
 	ctx.consumerIdle.Store(true)
 	return ctx
@@ -187,5 +188,64 @@ func TestConcurrentProducersNeverStrandWork(t *testing.T) {
 	defer mu.Unlock()
 	if seen != total {
 		t.Errorf("worker processed %d calls, want %d", seen, total)
+	}
+}
+
+// TestSetDroppedUnblocksBlockingEnqueueAndResumes covers the iOS background
+// transition: an in-flight blocking GL call (such as Flush during suspend)
+// must unblock immediately when entering background, subsequent calls must be
+// discarded without executing, and foreground resume must re-enable queuing.
+func TestSetDroppedUnblocksBlockingEnqueueAndResumes(t *testing.T) {
+	rawCtx, _ := NewContext()
+	var ctx *context
+	switch c := rawCtx.(type) {
+	case *context:
+		ctx = c
+	case context3:
+		ctx = c.context
+	default:
+		t.Fatalf("unexpected context type %T", rawCtx)
+	}
+
+	// Enqueue one non-blocking call and start a blocking call from another goroutine.
+	ctx.enqueue(call{})
+	done := make(chan uintptr, 1)
+	go func() {
+		done <- ctx.enqueue(call{blocking: true})
+	}()
+
+	// Wait until the blocking call is queued before triggering background drop.
+	deadline := time.Now().Add(time.Second)
+	for len(ctx.work) < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	ctx.SetDropped(true)
+
+	select {
+	case got := <-done:
+		if got != 0 {
+			t.Errorf("dropped blocking enqueue returned %d, want 0", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SetDropped(true) failed to unblock an in-flight blocking GL call")
+	}
+
+	if ctx.HasWork() {
+		t.Error("HasWork() = true while dropped")
+	}
+	// Further calls (including blocking) return immediately while dropped.
+	if got := ctx.enqueue(call{blocking: true}); got != 0 {
+		t.Errorf("blocking enqueue while dropped returned %d, want 0", got)
+	}
+	if ctx.HasWork() {
+		t.Error("HasWork() = true after enqueue while dropped")
+	}
+
+	// Resuming foreground allows queuing again.
+	ctx.SetDropped(false)
+	ctx.enqueue(call{})
+	if !ctx.HasWork() {
+		t.Error("HasWork() = false after resuming foreground and enqueueing")
 	}
 }
