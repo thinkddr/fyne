@@ -43,7 +43,7 @@ func TestThemeOverride_RefreshKeepsScopeAndThemeCaches(t *testing.T) {
 	require.NotEmpty(t, scope)
 	created := len(icons)
 	cache.SetSvg("probe.svg", nil, image.NewNRGBA(image.Rect(0, 0, 1, 1)), 1, 1)
-	cache.SetFontMetrics("probe", 12, fyne.TextStyle{}, nil, fyne.NewSize(10, 12), 9)
+	cache.SetFontMetrics("probe", 12, fyne.TextStyle{}, nil, "", fyne.NewSize(10, 12), 9)
 
 	rows = 60
 	o.Refresh()
@@ -59,7 +59,7 @@ func TestThemeOverride_RefreshKeepsScopeAndThemeCaches(t *testing.T) {
 		assert.Equal(t, scope, cache.WidgetScopeID(icon))
 	}
 	assert.NotNil(t, cache.GetSvg("probe.svg", nil, 1, 1), "the SVG cache was reset")
-	size, _ := cache.GetFontMetrics("probe", 12, fyne.TextStyle{}, nil)
+	size, _ := cache.GetFontMetrics("probe", 12, fyne.TextStyle{}, nil, "")
 	assert.Equal(t, fyne.NewSize(10, 12), size, "the text metrics cache was reset")
 }
 

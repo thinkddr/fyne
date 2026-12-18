@@ -5,6 +5,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/internal/cache"
+	"fyne.io/fyne/v2/internal/painter"
 	intTheme "fyne.io/fyne/v2/internal/theme"
 	"fyne.io/fyne/v2/widget"
 )
@@ -82,6 +83,9 @@ func (t *ThemeOverride) SetDeviceIsMobile(on bool) {
 // for its icons to be rendered again.
 func (t *ThemeOverride) themeScope() *cache.OverrideScope {
 	if t.scope == nil || !sameTheme(t.scopeTheme, t.Theme) {
+		if t.scope != nil {
+			painter.ReleaseFontScope(t.scope.ID())
+		}
 		t.scope = cache.NewOverrideScope(addFeatures(t.Theme, t))
 		t.scopeTheme = t.Theme
 	}
@@ -136,7 +140,9 @@ type overrideRenderer struct {
 	objs []fyne.CanvasObject
 }
 
+// Destroy frees any resources associated with this ThemeOverride renderer.
 func (r *overrideRenderer) Destroy() {
+	painter.ReleaseFontScope(r.parent.scope.ID())
 }
 
 func (r *overrideRenderer) Layout(s fyne.Size) {

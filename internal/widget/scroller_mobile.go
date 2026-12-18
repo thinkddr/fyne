@@ -16,7 +16,7 @@ func (s *Scroll) DragEnd() {
 // Where the bars only show while scrolling, they show until the drag ends.
 func (s *Scroll) Dragged(e *fyne.DragEvent) {
 	shown := s.startScrolling()
-	if s.updateOffset(e.Dragged.DX, e.Dragged.DY) || shown {
-		s.refreshWithoutOffsetUpdate()
+	if s.scrollTo(s.Content.Size(), -e.Dragged.DX, -e.Dragged.DY) || shown {
+		s.offsetUpdated()
 	}
 }

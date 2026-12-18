@@ -394,7 +394,15 @@ func (w *window) detectScale() float32 {
 	return getMonitorScale(monitor)
 }
 
-func (w *window) moved(_ *glfw.Window, x, y int) {
+func (w *window) moved(win *glfw.Window, x, y int) {
+	w.movedWithState(win.GetAttrib(glfw.Iconified), x, y)
+}
+
+func (w *window) movedWithState(iconified, x, y int) {
+	// Windows can move a minimized window before delivering the iconify callback.
+	if iconified == glfw.True {
+		return
+	}
 	w.processMoved(x, y)
 }
 
@@ -403,12 +411,15 @@ func (w *window) resized(_ *glfw.Window, width, height int) {
 }
 
 func (w *window) scaled(_ *glfw.Window, x float32, y float32) {
-	if !build.IsWayland { // other platforms handle this using older APIs
+	if build.IsWayland {
+		w.canvas.texScale = x
+		w.canvas.Refresh(w.canvas.content)
 		return
 	}
-
-	w.canvas.texScale = x
-	w.canvas.Refresh(w.canvas.content)
+	// Reload scale on XWayland.
+	if os.Getenv("WAYLAND_DISPLAY") != "" {
+		w.canvas.reloadScale()
+	}
 }
 
 func (w *window) frameSized(_ *glfw.Window, width, height int) {
@@ -738,9 +749,10 @@ func desktopModifier(mods glfw.ModifierKey) fyne.KeyModifier {
 func desktopModifierCorrected(mods glfw.ModifierKey, key glfw.Key, action glfw.Action) fyne.KeyModifier {
 	// On X11, pressing/releasing modifier keys does not include newly pressed/released keys in 'mod' mask.
 	// https://github.com/glfw/glfw/issues/1630
-	if action == glfw.Press {
+	switch action {
+	case glfw.Press:
 		mods |= glfwKeyToModifier(key)
-	} else {
+	case glfw.Release:
 		mods &= ^glfwKeyToModifier(key)
 	}
 	return desktopModifier(mods)

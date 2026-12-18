@@ -15,6 +15,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/internal/build"
+	"fyne.io/fyne/v2/internal/cache"
 	"fyne.io/fyne/v2/internal/scale"
 	internalTest "fyne.io/fyne/v2/internal/test"
 	"fyne.io/fyne/v2/layout"
@@ -86,6 +87,41 @@ func TestGLDriver_CreateSplashWindow(t *testing.T) {
 	assert.Equal(t, 0, w.viewport.GetAttrib(glfw.Decorated))
 	assert.False(t, w.Padded())
 	assert.True(t, w.centered)
+}
+
+func TestSystemScaleForWindow_XWayland(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" && runtime.GOOS != "openbsd" && runtime.GOOS != "netbsd" {
+		t.Skip("XWayland is only relevant on Linux/BSD")
+	}
+	if build.IsWayland {
+		t.Skip("XWayland detection only applies on the X11 GLFW platform")
+	}
+
+	w := createWindow("Test")
+	defer w.Close()
+
+	dev := &glDevice{}
+
+	oldVal, oldSet := os.LookupEnv("WAYLAND_DISPLAY")
+	defer func() {
+		if oldSet {
+			os.Setenv("WAYLAND_DISPLAY", oldVal)
+		} else {
+			os.Unsetenv("WAYLAND_DISPLAY")
+		}
+	}()
+
+	os.Unsetenv("WAYLAND_DISPLAY")
+	runOnMain(func() {
+		assert.Equal(t, scaleAuto, dev.SystemScaleForWindow(w.window),
+			"without WAYLAND_DISPLAY set, should use scaleAuto (physical DPI detection)")
+	})
+
+	os.Setenv("WAYLAND_DISPLAY", "wayland-0")
+	runOnMain(func() {
+		assert.NotEqual(t, scaleAuto, dev.SystemScaleForWindow(w.window),
+			"with WAYLAND_DISPLAY set, should use GetContentScale() not scaleAuto")
+	})
 }
 
 func TestWindow_MinSize_Fixed(t *testing.T) {
@@ -603,6 +639,29 @@ func TestWindow_DragIntoNewObjectKeepingFocus(t *testing.T) {
 
 		// we should have no mouse events on d2
 		assert.Nil(t, d2.popMouseEvent())
+	})
+}
+
+func TestWindow_NoDragAfterPressOutsideObject(t *testing.T) {
+	w := createWindow("Test")
+	r := canvas.NewRectangle(color.Black)
+	r.SetMinSize(fyne.NewSize(20, 20))
+	d := &draggableObject{Rectangle: canvas.NewRectangle(color.White)}
+	d.SetMinSize(fyne.NewSize(20, 20))
+	w.SetContent(container.NewHBox(r, d))
+
+	repaintWindow(w)
+	runOnMain(func() {
+		require.Equal(t, fyne.NewPos(24, 0), d.Position())
+
+		w.moveMouse(10, 10)
+		w.mouseClicked(w.viewport, glfw.MouseButton1, glfw.Press, 0)
+		w.moveMouse(32, 10)
+		w.moveMouse(34, 10)
+		w.mouseClicked(w.viewport, glfw.MouseButton1, glfw.Release, 0)
+
+		assert.Nil(t, d.popDragEvent())
+		assert.Nil(t, d.popDragEndEvent())
 	})
 }
 
@@ -1967,6 +2026,19 @@ func TestWindow_CloseInterception(t *testing.T) {
 		}
 		w.destroy(d)
 	})
+}
+
+func TestWindow_Close_ReleasesTextTextures(t *testing.T) {
+	w := createWindow("test")
+	ent := cache.FontCacheEntry{Canvas: w.canvas}
+	freed := false
+	cache.SetTextTexture(ent, cache.NoTexture, w.canvas, func() { freed = true })
+
+	w.Close()
+
+	_, ok := cache.GetTextTexture(ent)
+	assert.False(t, ok, "text textures of a closed window should be released")
+	assert.True(t, freed)
 }
 
 func TestWindow_ClosedBeforeShow(t *testing.T) {

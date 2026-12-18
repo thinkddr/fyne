@@ -38,16 +38,26 @@ func (s *OverrideScope) Apply(o fyne.CanvasObject) {
 	overrideTheme(o, s)
 }
 
+// ID returns the cache key for this override scope, or "" if nil.
+func (s *OverrideScope) ID() string {
+	if s == nil {
+		return ""
+	}
+	return s.cacheID
+}
+
 // OverrideTheme allows an app to specify that a single object should use a different theme to the app.
 // This should be used sparingly to avoid a jarring user experience.
 // If the object is a container it will theme the children, if it is a canvas primitive it will do nothing.
 //
-// Each call creates a new scope; to theme the same tree again with the same theme,
-// keep the scope from NewOverrideScope and Apply it instead.
+// Each call creates a new scope and returns its cache ID; to theme the same tree again with
+// the same theme, keep the scope from NewOverrideScope and Apply it instead.
 //
 // Since: 2.5
-func OverrideTheme(o fyne.CanvasObject, th fyne.Theme) {
-	NewOverrideScope(th).Apply(o)
+func OverrideTheme(o fyne.CanvasObject, th fyne.Theme) string {
+	s := NewOverrideScope(th)
+	s.Apply(o)
+	return s.cacheID
 }
 
 func OverrideThemeMatchingScope(o, parent fyne.CanvasObject) bool {

@@ -79,13 +79,13 @@ func BenchmarkOverrideScope_ApplyAgain(b *testing.B) {
 
 func seedThemeCaches() {
 	SetSvg("probe.svg", nil, image.NewNRGBA(image.Rect(0, 0, 1, 1)), 1, 1)
-	SetFontMetrics("probe", 12, fyne.TextStyle{}, nil, fyne.NewSize(10, 12), 9)
+	SetFontMetrics("probe", 12, fyne.TextStyle{}, nil, "", fyne.NewSize(10, 12), 9)
 }
 
 func assertThemeCachesSeeded(t *testing.T, after string) {
 	t.Helper()
 	assert.NotNil(t, GetSvg("probe.svg", nil, 1, 1), "SVG cache reset by %s", after)
-	size, _ := GetFontMetrics("probe", 12, fyne.TextStyle{}, nil)
+	size, _ := GetFontMetrics("probe", 12, fyne.TextStyle{}, nil, "")
 	assert.Equal(t, fyne.NewSize(10, 12), size, "text metrics reset by %s", after)
 }
 
