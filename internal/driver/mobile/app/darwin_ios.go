@@ -254,6 +254,13 @@ func resetPainting() {
 	painting.Store(false)
 }
 
+func (a *app) currentBgCh() <-chan struct{} {
+	a.bgMu.Lock()
+	ch := a.bgCh
+	a.bgMu.Unlock()
+	return ch
+}
+
 //export enterBackground
 func enterBackground() {
 	theApp.setBackgrounded(true)

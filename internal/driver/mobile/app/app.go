@@ -131,13 +131,6 @@ func (a *app) setBackgrounded(bg bool) {
 	}
 }
 
-func (a *app) currentBgCh() <-chan struct{} {
-	a.bgMu.Lock()
-	ch := a.bgCh
-	a.bgMu.Unlock()
-	return ch
-}
-
 func (a *app) Events() <-chan any {
 	return a.events.Out()
 }
