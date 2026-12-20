@@ -118,9 +118,34 @@ jobs:
             go build -o "$RUNNER_TEMP/fyne-ios-${TASK_IOS_SDK}" "$task_main"
       - name: Exercise UIKit rotation, reduced viewports, rendering and real taps
         if: matrix.sdk == 'iphonesimulator'
+        # A step that times out fails and the job goes on, so its log and the
+        # diagnosis below survive; a job cancelled at its own timeout keeps none.
+        timeout-minutes: 45
         env:
           TASK_GEOMETRY_BINARY: ${{ runner.temp }}/fyne-ios-iphonesimulator
         run: bash .github/ios-geometry/run.sh
+      - name: Say where the UIKit probe stopped
+        if: failure() && matrix.sdk == 'iphonesimulator'
+        timeout-minutes: 8
+        run: |
+          set +e
+          xcrun simctl list devices booted
+          for f in "$RUNNER_TEMP"/geometry-*.stdout "$RUNNER_TEMP"/geometry-*.stderr; do
+            [ -f "$f" ] && { echo "::group::$f"; tail -n 200 "$f"; echo "::endgroup::"; }
+          done
+          for simulator in $(xcrun simctl list devices booted -j | python3 -c 'import json,sys; [print(d["udid"]) for r in json.load(sys.stdin)["devices"].values() for d in r]'); do
+            echo "::group::Simulator log $simulator (last 20 min)"
+            perl -e 'alarm shift @ARGV; exec @ARGV' 120 xcrun simctl spawn "$simulator" log show --style compact --last 20m \
+              --predicate 'process == "Geometry" OR process CONTAINS "GeometryUITests" OR eventMessage CONTAINS "io.fyne.geometry"' | tail -n 400
+            echo "::endgroup::"
+          done
+          for r in $(ls -t "$HOME"/Library/Logs/DiagnosticReports/Geometry* 2>/dev/null | head -n 2); do
+            echo "::group::$r"; head -c 20000 "$r"; echo; echo "::endgroup::"
+          done
+          for b in "$RUNNER_TEMP"/geometry-ui-*.xcresult; do
+            [ -d "$b" ] && { echo "::group::$b"; perl -e 'alarm shift @ARGV; exec @ARGV' 120 xcrun xcresulttool get test-results summary --path "$b"; echo "::endgroup::"; }
+          done
+          exit 0
   public-install:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
