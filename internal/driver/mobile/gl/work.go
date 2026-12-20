@@ -106,12 +106,13 @@ func (ctx *context) SetDropped(drop bool) {
 		ctx.dropMu.Unlock()
 
 		// Wait for any in-flight C.process batch from the previous epoch to
-		// finish before closing ch, so callers blocked in enqueue (whose
-		// deferred C.free releases C strings) cannot free memory mid-call.
+		// finish and drain pending calls before closing ch, so callers blocked
+		// in enqueue (whose deferred C.free releases C strings) cannot free
+		// memory mid-call.
 		ctx.execMu.Lock()
+		ctx.drainWork()
 		ctx.execMu.Unlock()
 
-		ctx.drainWork()
 		close(ch)
 		return
 	}
