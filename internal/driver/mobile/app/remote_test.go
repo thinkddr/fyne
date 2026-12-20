@@ -61,6 +61,15 @@ func TestRemoteNotificationReportsWhatTheHandlerReturned(t *testing.T) {
 	}
 }
 
+func TestRemoteNotificationHandlerPanicFailsOnce(t *testing.T) {
+	r := &remoteState{handler: func(context.Context) (bool, bool) { panic("handler bug") }}
+	c := newCompletions()
+	r.receiveNotification(c.complete)
+	if got := c.wait(t); len(got) != 1 || got[0] != RemoteFailed {
+		t.Fatalf("a panicking handler completed %v, want once RemoteFailed", got)
+	}
+}
+
 func TestRemoteNotificationWithoutHandlerFailsAtOnce(t *testing.T) {
 	c := newCompletions()
 	(&remoteState{}).receiveNotification(c.complete)

@@ -111,6 +111,27 @@ func TestRefreshCompletesWithTheHandlerResult(t *testing.T) {
 	}
 }
 
+func TestRefreshHandlerPanicFailsInsteadOfCrashing(t *testing.T) {
+	b := &backgroundState{waitsForScene: true}
+	b.onBackgroundRefresh(30*time.Minute, func(context.Context) (bool, time.Duration) { panic("handler bug") })
+	got := make(chan completion, 2)
+	b.receiveRefresh(1, func(ok bool, next time.Duration) { got <- completion{ok, next} })
+	b.startRefresh(1)
+	select {
+	case c := <-got:
+		if c.ok || c.next != 30*time.Minute {
+			t.Fatalf("got %+v, want a failure with the regular interval", c)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a panicking handler never completed the task")
+	}
+	select {
+	case c := <-got:
+		t.Fatalf("completed twice: %+v", c)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
 func TestExpiredRefreshCancelsAndCompletesOnce(t *testing.T) {
 	b := &backgroundState{waitsForScene: true}
 	started, released := make(chan struct{}), make(chan struct{})

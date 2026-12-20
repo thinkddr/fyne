@@ -118,7 +118,10 @@ func (r *remoteState) receiveNotification(complete func(RemoteResult)) {
 	returned := make(chan struct{})
 	go func() {
 		defer cancel()
-		newData, ok := f(ctx)
+		var newData, ok bool
+		if !runRecovered("remote notification", func() { newData, ok = f(ctx) }) {
+			newData, ok = false, false
+		}
 		close(returned)
 		switch {
 		case !ok || ctx.Err() != nil:

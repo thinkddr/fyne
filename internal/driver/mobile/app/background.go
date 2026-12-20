@@ -5,6 +5,8 @@ package app
 
 import (
 	"context"
+	"log"
+	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -169,7 +171,11 @@ func (b *backgroundState) startRefresh(task uintptr) {
 	run.cancel = cancel
 	b.mu.Unlock()
 	go func() {
-		ok, retry := f(ctx)
+		var ok bool
+		var retry time.Duration
+		if !runRecovered("background refresh", func() { ok, retry = f(ctx) }) {
+			ok, retry = false, 0
+		}
 		close(run.returned)
 		next := every
 		if retry > 0 {
@@ -209,6 +215,21 @@ func (b *backgroundState) expireRefresh(task uintptr) {
 		}
 		run.complete(false, next)
 	}()
+}
+
+// runRecovered runs a handler of the app on a goroutine of its own and reports whether it
+// returned. A panic there would end the whole process, in the background where nobody
+// sees it and with the system's task left unfinished: it is logged and counted as a
+// failure instead.
+func runRecovered(name string, f func()) (returned bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("Fyne: the %s handler panicked: %v\n%s", name, r, debug.Stack())
+			returned = false
+		}
+	}()
+	f()
+	return true
 }
 
 func (b *backgroundState) finishRefresh(task uintptr, ok bool, next time.Duration) {

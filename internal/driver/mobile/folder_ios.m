@@ -46,6 +46,7 @@ char* iosList(const char* url) {
             return NULL;
         }
         NSString *joined = [children componentsJoinedByString:@"|"];
-        return joined != nil ? strdup([joined UTF8String]) : NULL;
+        const char *utf8 = joined != nil ? [joined UTF8String] : NULL;
+        return utf8 != NULL ? strdup(utf8) : NULL;
     }
 }

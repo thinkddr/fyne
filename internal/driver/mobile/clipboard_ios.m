@@ -14,9 +14,12 @@ void setClipboardContent(char *content) {
 char *getClipboardContent() {
     @autoreleasepool {
         NSString *str = [[UIPasteboard generalPasteboard] string];
-        if (str == nil) {
+        // UTF8String is NULL for text that is not valid UTF-16 (a lone surrogate, as
+        // left by an emoji cut in half), and strdup(NULL) would crash the app.
+        const char *utf8 = str != nil ? [str UTF8String] : NULL;
+        if (utf8 == NULL) {
             return NULL;
         }
-        return strdup([str UTF8String]);
+        return strdup(utf8);
     }
 }
