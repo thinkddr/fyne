@@ -2,7 +2,11 @@
 
 package gl
 
-import "fyne.io/fyne/v2/internal/driver/mobile/gl"
+import (
+	"log"
+
+	"fyne.io/fyne/v2/internal/driver/mobile/gl"
+)
 
 const (
 	arrayBuffer           = gl.ArrayBuffer
@@ -53,8 +57,15 @@ type (
 	Uniform gl.Uniform
 )
 
+// maxInitFailures is how many times in a row the shaders may fail to build before Init
+// gives up. A failure is nearly always transient on mobile (iOS moving to the background
+// or tearing the context down mid-Init): the next foreground paint retries. Only one
+// that keeps happening is a real fault, and only that one stops the app.
+const maxInitFailures = 3
+
 var (
 	compiled          []programState // avoid multiple compilations with the re-used mobile GUI context
+	initFailures      int
 	noBuffer          = Buffer{}
 	noProgram         = Program{}
 	noShader          = Shader{}
@@ -67,6 +78,16 @@ func (p *painter) glctx() gl.Context {
 
 func resetCompiledPrograms() {
 	compiled = nil
+}
+
+// clearGLErrors reads the error flags GL keeps until they are read. The loop is bounded:
+// a lost context can report an error forever.
+func clearGLErrors(ctx context) {
+	for range 8 {
+		if ctx.GetError() == 0 {
+			return
+		}
+	}
 }
 
 func (p *painter) tryCompileMobilePrograms() ([]programState, error) {
@@ -119,6 +140,9 @@ func (p *painter) Init() {
 	}
 	p.blurSnapTexValid = false   // reset on context recreation; old texture IDs are no longer valid
 	p.blurKernelTexValid = false // kernel texture must also be re-created
+	// Release builds never read GL errors (logError), so one left over from earlier
+	// calls on this context would make the link check below fail a good program.
+	clearGLErrors(p.ctx)
 	p.glctx().Disable(gl.DepthTest)
 	p.glctx().Enable(gl.Blend)
 	if compiled == nil {
@@ -126,14 +150,21 @@ func (p *painter) Init() {
 		if err != nil {
 			// If iOS entered background mid-Init, GL calls return 0; abort cleanly
 			// so the next foreground paint retries Init instead of panicking.
-			if p.ctx.GetInteger(maxTextureSizeParam) == 0 {
-				p.ctx = nil
+			backgrounded := p.ctx.GetInteger(maxTextureSizeParam) == 0
+			p.ctx = nil
+			if backgrounded {
 				return
 			}
-			panic(err)
+			initFailures++
+			if initFailures >= maxInitFailures {
+				panic(err)
+			}
+			log.Println("Fyne: the GL shaders failed to build, retrying on the next frame:", err)
+			return
 		}
 		compiled = progs
 	}
+	initFailures = 0
 
 	p.program = compiled[0]
 	p.blurProgram = compiled[1]
