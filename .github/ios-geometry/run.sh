@@ -24,6 +24,9 @@ for kind in ('iPhone','iPad'):
     print(kind,device['udid'],device['state'])
     print('UIKit probe: '+runtime+' / '+device['name'],file=sys.stderr)
 PY
+# Seconds each device's UI tests may take. A passing run needs about ten minutes
+# per device; past this the tests are stuck, not slow.
+geometry_test_timeout=${TASK_GEOMETRY_TEST_TIMEOUT:-1200}
 started=()
 cleanup() {
   for simulator in "${started[@]}"; do
@@ -73,10 +76,15 @@ while read -r kind simulator state; do
   fi
   printf '%s FYNE_UIKIT_DEVICE kind=%s simulator=%s phase=test\n' "$(date -u +%FT%TZ)" "$kind" "$simulator"
   since=$(date '+%Y-%m-%d %H:%M:%S')
-  if ! xcodebuild test -project "$root/.github/ios-geometry/UIKitGeometry.xcodeproj" \
+  # A watchdog per device: a job that GitHub cancels at its timeout keeps no log, so
+  # a UI test that stops making progress must fail here, with the diagnosis, instead.
+  # perl's alarm survives the exec and ends xcodebuild with SIGALRM (status 142).
+  if ! perl -e 'alarm shift @ARGV; exec @ARGV or die "exec: $!"' "$geometry_test_timeout" \
+    xcodebuild test -project "$root/.github/ios-geometry/UIKitGeometry.xcodeproj" \
     -scheme GeometryUITests -destination "id=$simulator" -parallel-testing-enabled NO \
     -derivedDataPath "$RUNNER_TEMP/geometry-ui-$kind" \
     -resultBundlePath "$RUNNER_TEMP/geometry-ui-$kind.xcresult" CODE_SIGNING_ALLOWED=NO; then
+    printf '%s FYNE_UIKIT_DEVICE kind=%s simulator=%s phase=failed\n' "$(date -u +%FT%TZ)" "$kind" "$simulator"
     diagnose "$simulator" "$kind" "$since"
     exit 1
   fi
