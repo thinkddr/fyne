@@ -66,6 +66,27 @@ jint JNI_OnLoad(JavaVM* vm, void* reserved) {
 
 static int main_running = 0;
 
+// setenv_from_jstring sets the environment variable name to str, a Java call result.
+static void setenv_from_jstring(JNIEnv *env, const char *name, jstring str) {
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionClear(env);
+		str = NULL;
+	}
+	if (str == NULL) {
+		LOG_INFO("cannot read %s", name);
+		return;
+	}
+	const char *value = (*env)->GetStringUTFChars(env, str, NULL);
+	if (value == NULL) {
+		(*env)->ExceptionClear(env);
+		return;
+	}
+	if (setenv(name, value, 1) != 0) {
+		LOG_INFO("setenv(\"%s\", \"%s\", 1) failed: %d", name, value, errno);
+	}
+	(*env)->ReleaseStringUTFChars(env, str, value);
+}
+
 // ensure we refresh context on resume in case something has changed...
 void onResume(ANativeActivity *activity) {
 	JNIEnv* env = activity->env;
@@ -100,26 +121,34 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void* savedState, size_
 
 		setCurrentContext(activity->vm, (*env)->NewGlobalRef(env, activity->clazz));
 
+		// Set FILESDIR. A failed lookup (a method stripped by a shrinker) or call is
+		// logged and skipped: a JNI call with a NULL method or object aborts.
 		jmethodID getfilesdir = find_method(env, current_class, "getFilesDir", "()Ljava/io/File;");
-		jobject filesdirfile = (jobject)(*env)->CallObjectMethod(env, activity->clazz, getfilesdir, NULL);
-		jclass file_class = (*env)->GetObjectClass(env, filesdirfile);
-		jmethodID getabsolutepath = find_method(env, file_class, "getAbsolutePath", "()Ljava/lang/String;");
-		jstring jpath = (jstring)(*env)->CallObjectMethod(env, filesdirfile, getabsolutepath, NULL);
-		const char* filesdir = (*env)->GetStringUTFChars(env, jpath, NULL);
-
-		// Set FILESDIR
-		if (setenv("FILESDIR", filesdir, 1) != 0) {
-			LOG_INFO("setenv(\"FILESDIR\", \"%s\", 1) failed: %d", activity->internalDataPath, errno);
+		jobject filesdirfile = NULL;
+		if (getfilesdir != 0) {
+			filesdirfile = (jobject)(*env)->CallObjectMethod(env, activity->clazz, getfilesdir, NULL);
+			if ((*env)->ExceptionCheck(env)) {
+				(*env)->ExceptionClear(env);
+				filesdirfile = NULL;
+			}
 		}
+		jstring jpath = NULL;
+		if (filesdirfile != NULL) {
+			jclass file_class = (*env)->GetObjectClass(env, filesdirfile);
+			jmethodID getabsolutepath = find_method(env, file_class, "getAbsolutePath", "()Ljava/lang/String;");
+			if (getabsolutepath != 0) {
+				jpath = (jstring)(*env)->CallObjectMethod(env, filesdirfile, getabsolutepath, NULL);
+			}
+		}
+		setenv_from_jstring(env, "FILESDIR", jpath);
 
 		// Set TMPDIR.
 		jmethodID gettmpdir = find_method(env, current_class, "getTmpdir", "()Ljava/lang/String;");
-		jpath = (jstring)(*env)->CallObjectMethod(env, activity->clazz, gettmpdir, NULL);
-		const char* tmpdir = (*env)->GetStringUTFChars(env, jpath, NULL);
-		if (setenv("TMPDIR", tmpdir, 1) != 0) {
-			LOG_INFO("setenv(\"TMPDIR\", \"%s\", 1) failed: %d", tmpdir, errno);
+		jpath = NULL;
+		if (gettmpdir != 0) {
+			jpath = (jstring)(*env)->CallObjectMethod(env, activity->clazz, gettmpdir, NULL);
 		}
-		(*env)->ReleaseStringUTFChars(env, jpath, tmpdir);
+		setenv_from_jstring(env, "TMPDIR", jpath);
 
 		// Call the Go main.main.
 		uintptr_t mainPC = (uintptr_t)dlsym(RTLD_DEFAULT, "main.main");
@@ -173,6 +202,7 @@ EGLContext context = NULL;
 static char* initEGLDisplay() {
 	display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
 	if (!eglInitialize(display, 0, 0)) {
+		display = NULL; // initialise again on the next attempt
 		return "EGL initialize failed";
 	}
 	return NULL;
@@ -209,6 +239,10 @@ char* createEGLSurface(ANativeWindow* window) {
     if (context == NULL) {
         const EGLint contextAttribs[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
         context = eglCreateContext(display, config, EGL_NO_CONTEXT, contextAttribs);
+        if (context == EGL_NO_CONTEXT) {
+            context = NULL;
+            return "EGL create context failed";
+        }
     }
 
 	if (eglMakeCurrent(display, surface, surface, context) == EGL_FALSE) {
@@ -225,6 +259,9 @@ char* destroyEGLSurface() {
 }
 
 void finish(JNIEnv* env, jobject ctx) {
+    if (finish_method == 0) {
+        return;
+    }
     (*env)->CallVoidMethod(
         env,
         ctx,
@@ -232,7 +269,10 @@ void finish(JNIEnv* env, jobject ctx) {
 }
 
 int32_t getKeyRune(JNIEnv* env, AInputEvent* e) {
-	return (int32_t)(*env)->CallStaticIntMethod(
+	if (key_rune_method == 0) {
+		return -1;
+	}
+	int32_t rune = (int32_t)(*env)->CallStaticIntMethod(
 		env,
 		current_class,
 		key_rune_method,
@@ -240,9 +280,19 @@ int32_t getKeyRune(JNIEnv* env, AInputEvent* e) {
 		AKeyEvent_getKeyCode(e),
 		AKeyEvent_getMetaState(e)
 	);
+	// This runs on the input queue thread, which stays attached: a pending exception
+	// would abort its next JNI call.
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionClear(env);
+		return -1;
+	}
+	return rune;
 }
 
 void showKeyboard(JNIEnv* env, int keyboardType) {
+	if (show_keyboard_method == 0) {
+		return;
+	}
 	(*env)->CallStaticVoidMethod(
 		env,
 		current_class,
@@ -252,6 +302,9 @@ void showKeyboard(JNIEnv* env, int keyboardType) {
 }
 
 void hideKeyboard(JNIEnv* env) {
+	if (hide_keyboard_method == 0) {
+		return;
+	}
 	(*env)->CallStaticVoidMethod(
 		env,
 		current_class,
@@ -259,8 +312,15 @@ void hideKeyboard(JNIEnv* env) {
 	);
 }
 
-void showFileOpen(JNIEnv* env, char* mimes, int multiple) {
+// showFileOpen reports whether it could ask for the picker: no result comes otherwise.
+int showFileOpen(JNIEnv* env, char* mimes, int multiple) {
+    if (show_file_open_method == 0) {
+        return 0;
+    }
     jstring mimesJString = (*env)->NewStringUTF(env, mimes);
+    if (mimesJString == NULL) {
+        return 0; // the OutOfMemoryError stays pending for RunOnJVM to report
+    }
     (*env)->CallStaticVoidMethod(
 		env,
 		current_class,
@@ -268,11 +328,19 @@ void showFileOpen(JNIEnv* env, char* mimes, int multiple) {
 		mimesJString,
 		(jboolean)(multiple != 0)
 	);
+    return 1;
 }
 
-void showFileSave(JNIEnv* env, char* mimes, char* filename) {
+// showFileSave reports whether it could ask for the picker: no result comes otherwise.
+int showFileSave(JNIEnv* env, char* mimes, char* filename) {
+    if (show_file_save_method == 0) {
+        return 0;
+    }
     jstring mimesJString = (*env)->NewStringUTF(env, mimes);
-    jstring filenameJString = (*env)->NewStringUTF(env, filename);
+    jstring filenameJString = mimesJString == NULL ? NULL : (*env)->NewStringUTF(env, filename);
+    if (filenameJString == NULL) {
+        return 0; // the OutOfMemoryError stays pending for RunOnJVM to report
+    }
     (*env)->CallStaticVoidMethod(
 		env,
 		current_class,
@@ -280,11 +348,18 @@ void showFileSave(JNIEnv* env, char* mimes, char* filename) {
 		mimesJString,
 		filenameJString
 	);
+    return 1;
 }
 
 void Java_org_golang_app_GoNativeActivity_filePickerReturned(JNIEnv *env, jclass clazz, jstring str) {
-    const char* cstr = (*env)->GetStringUTFChars(env, str, JNI_FALSE);
+    const char* cstr = str == NULL ? NULL : (*env)->GetStringUTFChars(env, str, JNI_FALSE);
+    if (cstr == NULL) {
+        (*env)->ExceptionClear(env);
+        filePickerReturned(""); // report a cancelled pick rather than none
+        return;
+    }
 	filePickerReturned((char*)cstr);
+	(*env)->ReleaseStringUTFChars(env, str, cstr);
 }
 
 void Java_org_golang_app_GoNativeActivity_urlOpened(JNIEnv *env, jclass clazz, jstring str) {
@@ -298,8 +373,13 @@ void Java_org_golang_app_GoNativeActivity_insetsChanged(JNIEnv *env, jclass claz
 }
 
 void Java_org_golang_app_GoNativeActivity_keyboardTyped(JNIEnv *env, jclass clazz, jstring str) {
-    const char* cstr = (*env)->GetStringUTFChars(env, str, JNI_FALSE);
+    const char* cstr = str == NULL ? NULL : (*env)->GetStringUTFChars(env, str, JNI_FALSE);
+    if (cstr == NULL) {
+        (*env)->ExceptionClear(env);
+        return;
+    }
 	keyboardTyped((char*)cstr);
+	(*env)->ReleaseStringUTFChars(env, str, cstr);
 }
 
 void Java_org_golang_app_GoNativeActivity_keyboardDelete(JNIEnv *env, jclass clazz) {

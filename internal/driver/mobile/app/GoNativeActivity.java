@@ -467,8 +467,8 @@ public class GoNativeActivity extends NativeActivity {
             return;
         }
 
-        // dialog was cancelled
-        if (resultCode != Activity.RESULT_OK) {
+        // dialog was cancelled, or a picker answered OK without saying what was picked
+        if (resultCode != Activity.RESULT_OK || data == null) {
             filePickerReturned("");
             return;
         }
@@ -479,17 +479,27 @@ public class GoNativeActivity extends NativeActivity {
         if (clip != null && requestCode == FILE_OPEN_CODE) {
             StringBuilder uris = new StringBuilder();
             for (int i = 0; i < clip.getItemCount(); i++) {
-                if (i > 0) {
+                Uri selected = clip.getItemAt(i).getUri();
+                if (selected == null) {
+                    continue; // an item of text or an intent, not a document
+                }
+                if (uris.length() > 0) {
                     uris.append('\n');
                 }
-                Uri selected = clip.getItemAt(i).getUri();
                 retainReadAccess(selected, data.getFlags());
                 uris.append(selected.toString());
             }
-            filePickerReturned(uris.toString());
-            return;
+            if (uris.length() > 0) {
+                filePickerReturned(uris.toString());
+                return;
+            }
+            // No document in the ClipData: fall back to getData.
         }
         Uri uri = data.getData();
+        if (uri == null) {
+            filePickerReturned("");
+            return;
+        }
         retainReadAccess(uri, data.getFlags());
         filePickerReturned(uri.toString());
     }

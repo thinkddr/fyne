@@ -45,8 +45,8 @@ int32_t getKeyRune(JNIEnv* env, AInputEvent* e);
 
 void showKeyboard(JNIEnv* env, int keyboardType);
 void hideKeyboard(JNIEnv* env);
-void showFileOpen(JNIEnv* env, char* mimes, int multiple);
-void showFileSave(JNIEnv* env, char* mimes, char* filename);
+int showFileOpen(JNIEnv* env, char* mimes, int multiple);
+int showFileSave(JNIEnv* env, char* mimes, char* filename);
 void finish(JNIEnv* env, jobject ctx);
 
 void Java_org_golang_app_GoNativeActivity_filePickerReturned(JNIEnv *env, jclass clazz, jstring str);
@@ -54,6 +54,7 @@ void Java_org_golang_app_GoNativeActivity_filePickerReturned(JNIEnv *env, jclass
 import "C"
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"mime"
@@ -85,8 +86,8 @@ func GoBack() {
 		C.finish(env, C.jobject(ctx))
 		return nil
 	})
-	if err != nil {
-		log.Fatalf("app: %v", err)
+	if err != nil { // a Java exception, not worth ending the app for
+		log.Printf("app: %v", err)
 	}
 }
 
@@ -182,8 +183,12 @@ func onNativeWindowRedrawNeeded(activity *C.ANativeActivity, window *C.ANativeWi
 	// until a complete draw and buffer swap is completed.
 	// This is required by the redraw documentation to
 	// avoid bad draws.
+	//
+	// The wait is bounded: only a Publish ends it and the driver does not publish
+	// for every request (nothing to draw, no window or surface yet, a busy main
+	// goroutine), while blocking the Android UI thread ends in an ANR.
 	windowRedrawNeeded <- window
-	<-windowRedrawDone
+	waitRedrawDone(windowRedrawDone, redrawTimeout)
 }
 
 //export onNativeWindowDestroyed
@@ -328,14 +333,14 @@ func driverShowVirtualKeyboard(keyboard KeyboardType) {
 		return nil
 	})
 	if err != nil {
-		log.Fatalf("app: %v", err)
+		log.Printf("app: cannot show the keyboard: %v", err)
 	}
 }
 
 // driverHideVirtualKeyboard requests the driver to hide any visible virtual keyboard
 func driverHideVirtualKeyboard() {
 	if err := mobileinit.RunOnJVM(hideSoftInput); err != nil {
-		log.Fatalf("app: %v", err)
+		log.Printf("app: cannot hide the keyboard: %v", err)
 	}
 }
 
@@ -347,14 +352,25 @@ func hideSoftInput(vm, jniEnv, ctx uintptr) error {
 
 var fileCallback func(string, func())
 
+var errNoFilePicker = errors.New("the activity cannot show a file picker")
+
 //export filePickerReturned
 func filePickerReturned(str *C.char) {
-	if fileCallback == nil {
+	returnFilePick(C.GoString(str))
+}
+
+// returnFilePick hands the picked URIs ("" when cancelled) to the waiting callback.
+// filePickerReturned is called on the Android UI thread, and the callback opens the
+// content streams (a cloud provider downloads the file first): it runs on a goroutine
+// of its own so that it cannot block the UI thread into an ANR.
+func returnFilePick(uris string) {
+	cb := fileCallback
+	fileCallback = nil
+	if cb == nil {
 		return
 	}
 
-	fileCallback(C.GoString(str), nil)
-	fileCallback = nil
+	go cb(uris, nil)
 }
 
 //export urlOpened
@@ -414,12 +430,15 @@ func driverShowFileOpenPicker(callback func(string, func()), filter *FileFilter)
 		if filter.Multiple {
 			multiple = 1
 		}
-		C.showFileOpen(env, mimeStr, multiple)
+		if C.showFileOpen(env, mimeStr, multiple) == 0 {
+			return errNoFilePicker
+		}
 		return nil
 	}
 
 	if err := mobileinit.RunOnJVM(open); err != nil {
-		log.Fatalf("app: %v", err)
+		log.Printf("app: cannot show the file picker: %v", err)
+		returnFilePick("") // no result will come: report a cancelled pick
 	}
 }
 
@@ -434,12 +453,15 @@ func driverShowFileSavePicker(callback func(string, func()), filter *FileFilter,
 
 	save := func(vm, jniEnv, ctx uintptr) error {
 		env := (*C.JNIEnv)(unsafe.Pointer(jniEnv)) // not a Go heap pointer
-		C.showFileSave(env, mimeStr, filenameStr)
+		if C.showFileSave(env, mimeStr, filenameStr) == 0 {
+			return errNoFilePicker
+		}
 		return nil
 	}
 
 	if err := mobileinit.RunOnJVM(save); err != nil {
-		log.Fatalf("app: %v", err)
+		log.Printf("app: cannot show the file picker: %v", err)
+		returnFilePick("") // no result will come: report a cancelled pick
 	}
 }
 
@@ -461,21 +483,32 @@ func mainUI(vm, jniEnv, ctx uintptr) error {
 
 	var pixelsPerPt float32
 
+	// EGL fails transiently while Android tears a window down (EGL_BAD_NATIVE_WINDOW,
+	// EGL_BAD_ALLOC for a window still connected, EGL_BAD_SURFACE): such errors are
+	// logged and the frame skipped, the surface being made again on the next window
+	// event, instead of ending the app.
 	var currentWindow *C.ANativeWindow
+	destroySurface := func() {
+		if errStr := C.destroyEGLSurface(); errStr != nil {
+			log.Printf("app: %s (%s)", C.GoString(errStr), eglGetError())
+		}
+		C.surface = nil // unusable either way
+		currentWindow = nil
+	}
 	ensureSurface := func(w *C.ANativeWindow) error {
 		if C.surface != nil {
 			if currentWindow == w {
 				return nil
 			}
-			if errStr := C.destroyEGLSurface(); errStr != nil {
-				return fmt.Errorf("%s (%s)", C.GoString(errStr), eglGetError())
-			}
-			C.surface = nil
-			currentWindow = nil
+			destroySurface()
 		}
 
 		if errStr := C.createEGLSurface(w); errStr != nil {
-			return fmt.Errorf("%s (%s)", C.GoString(errStr), eglGetError())
+			err := fmt.Errorf("%s (%s)", C.GoString(errStr), eglGetError())
+			if C.surface != nil { // leave no half made surface: the next window event starts afresh
+				destroySurface()
+			}
+			return err
 		}
 		currentWindow = w
 		DisplayMetrics.WidthPx = int(C.ANativeWindow_getWidth(w))
@@ -491,11 +524,12 @@ func mainUI(vm, jniEnv, ctx uintptr) error {
 			pixelsPerPt = cfg.pixelsPerPt
 		case w := <-windowCreated:
 			if err := ensureSurface(w); err != nil {
-				return err
+				log.Printf("app: cannot make the window surface: %v", err)
 			}
 		case w := <-windowRedrawNeeded:
 			if err := ensureSurface(w); err != nil {
-				return err
+				log.Printf("app: skipping a redraw, cannot make the window surface: %v", err)
+				continue // the UI thread stops waiting after redrawTimeout
 			}
 			theApp.sendLifecycle(lifecycle.StageFocused)
 			widthPx := int(C.ANativeWindow_getWidth(w))
@@ -517,9 +551,7 @@ func mainUI(vm, jniEnv, ctx uintptr) error {
 			theApp.events.In() <- paint.Event{External: true, Window: uintptr(unsafe.Pointer(w))}
 		case <-windowDestroyed:
 			if C.surface != nil {
-				if errStr := C.destroyEGLSurface(); errStr != nil {
-					return fmt.Errorf("%s (%s)", C.GoString(errStr), eglGetError())
-				}
+				destroySurface()
 			}
 			C.surface = nil
 			currentWindow = nil

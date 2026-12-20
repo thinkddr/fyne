@@ -43,12 +43,25 @@ func mobileFilter(filter storage.FileFilter) *app.FileFilter {
 	return mobile
 }
 
+// onMain delivers a picker result on the Fyne main goroutine. The platform reports a
+// pick on a thread of its own (a goroutine on Android, so that opening a cloud
+// document does not block the UI thread; the UI thread on iOS) and callbacks update
+// widgets.
+func onMain[T any](callback func(T, error)) func(T, error) {
+	return func(result T, err error) {
+		fyne.Do(func() {
+			callback(result, err)
+		})
+	}
+}
+
 type hasOpenPicker interface {
 	ShowFileOpenPicker(func(string, func()), *app.FileFilter)
 }
 
 // ShowFileOpenPicker loads the native file open dialog and returns the chosen file path via the callback func.
 func ShowFileOpenPicker(callback func(fyne.URIReadCloser, error), filter storage.FileFilter) {
+	callback = onMain(callback)
 	drv := fyne.CurrentApp().Driver().(*driver)
 	if a, ok := drv.app.(hasOpenPicker); ok {
 		a.ShowFileOpenPicker(func(uri string, closer func()) {
@@ -68,6 +81,7 @@ func ShowFileOpenPicker(callback func(fyne.URIReadCloser, error), filter storage
 // ShowFileOpenPickerMultiple is ShowFileOpenPicker allowing several files. Where the
 // system picker cannot (iOS today) it returns one. Cancelling calls back with nil.
 func ShowFileOpenPickerMultiple(callback func([]fyne.URIReadCloser, error), filter storage.FileFilter) {
+	callback = onMain(callback)
 	drv := fyne.CurrentApp().Driver().(*driver)
 	a, ok := drv.app.(hasOpenPicker)
 	if !ok {
@@ -102,6 +116,7 @@ func ShowFileOpenPickerMultiple(callback func([]fyne.URIReadCloser, error), filt
 
 // ShowFolderOpenPicker loads the native folder open dialog and calls back the chosen directory path as a ListableURI.
 func ShowFolderOpenPicker(callback func(fyne.ListableURI, error)) {
+	callback = onMain(callback)
 	filter := storage.NewMimeTypeFileFilter([]string{"application/x-directory"})
 	drv := fyne.CurrentApp().Driver().(*driver)
 	if a, ok := drv.app.(hasOpenPicker); ok {
@@ -148,6 +163,7 @@ type hasSavePicker interface {
 
 // ShowFileSavePicker loads the native file save dialog and returns the chosen file path via the callback func.
 func ShowFileSavePicker(callback func(fyne.URIWriteCloser, error), filter storage.FileFilter, filename string) {
+	callback = onMain(callback)
 	drv := fyne.CurrentApp().Driver().(*driver)
 	if a, ok := drv.app.(hasSavePicker); ok {
 		a.ShowFileSavePicker(func(path string, closer func()) {

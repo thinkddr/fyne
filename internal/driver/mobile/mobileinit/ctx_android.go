@@ -7,6 +7,7 @@ package mobileinit
 /*
 #include <jni.h>
 #include <stdlib.h>
+#include <string.h>
 
 static char* lockJNI(JavaVM *vm, uintptr_t* envp, int* attachedp) {
 	JNIEnv* env;
@@ -35,6 +36,8 @@ static char* lockJNI(JavaVM *vm, uintptr_t* envp, int* attachedp) {
 	return NULL;
 }
 
+// checkException clears a pending Java exception and returns its description as a
+// malloc'd string for the caller to free, or NULL when there was none.
 static char* checkException(uintptr_t jnienv) {
 	jthrowable exc;
 	JNIEnv* env = (JNIEnv*)jnienv;
@@ -46,10 +49,35 @@ static char* checkException(uintptr_t jnienv) {
 	exc = (*env)->ExceptionOccurred(env);
 	(*env)->ExceptionClear(env);
 
+	// GetStringUTFChars memory belongs to the JVM: it is copied and released, never
+	// freed. Each step can fail with an exception of its own, which is cleared too.
+	char* msg = NULL;
 	jclass clazz = (*env)->FindClass(env, "java/lang/Throwable");
-	jmethodID toString = (*env)->GetMethodID(env, clazz, "toString", "()Ljava/lang/String;");
-	jobject msgStr = (*env)->CallObjectMethod(env, exc, toString);
-	return (char*)(*env)->GetStringUTFChars(env, msgStr, 0);
+	jmethodID toString = clazz == NULL ? NULL : (*env)->GetMethodID(env, clazz, "toString", "()Ljava/lang/String;");
+	jstring msgStr = toString == NULL ? NULL : (jstring)(*env)->CallObjectMethod(env, exc, toString);
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionClear(env);
+	} else if (msgStr != NULL) {
+		const char* chars = (*env)->GetStringUTFChars(env, msgStr, NULL);
+		if (chars != NULL) {
+			msg = strdup(chars);
+			(*env)->ReleaseStringUTFChars(env, msgStr, chars);
+		} else {
+			(*env)->ExceptionClear(env);
+		}
+	}
+	if (msgStr != NULL) {
+		(*env)->DeleteLocalRef(env, msgStr);
+	}
+	if (clazz != NULL) {
+		(*env)->DeleteLocalRef(env, clazz);
+	}
+	(*env)->DeleteLocalRef(env, exc);
+
+	if (msg == NULL) {
+		msg = strdup("Java exception");
+	}
+	return msg;
 }
 
 static void unlockJNI(JavaVM *vm) {
@@ -59,6 +87,10 @@ static void unlockJNI(JavaVM *vm) {
 static void deletePrevCtx(JNIEnv* env,jobject ctx){
     if (ctx == NULL) { return; }
     (*env)->DeleteGlobalRef(env, ctx);
+}
+
+static int isSameObject(JNIEnv* env, jobject a, jobject b) {
+    return (*env)->IsSameObject(env, a, b) == JNI_TRUE;
 }
 */
 import "C"
@@ -82,14 +114,27 @@ var currentCtx C.jobject
 
 // SetCurrentContext populates the global Context object with the specified
 // current JavaVM instance (vm) and android.context.Context object (ctx).
-// The android.context.Context object must be a global reference.
+// The android.context.Context object must be a global reference, which
+// SetCurrentContext takes ownership of.
 func SetCurrentContext(vm unsafe.Pointer, ctx uintptr) {
 	currentVM = (*C.JavaVM)(vm)
-	currentCtxPrev := currentCtx
-	currentCtx = C.jobject(ctx)
-	RunOnJVM(func(vm, jniEnv, ctx uintptr) error {
+	next := C.jobject(ctx)
+	prev := currentCtx
+	if prev == 0 || prev == next { // cgo makes JNI references uintptr
+		currentCtx = next
+		return
+	}
+	RunOnJVM(func(vm, jniEnv, _ uintptr) error {
 		env := (*C.JNIEnv)(unsafe.Pointer(jniEnv))
-		C.deletePrevCtx(env, C.jobject(currentCtxPrev))
+		if C.isSameObject(env, prev, next) != 0 {
+			// Every resume of the activity passes a new reference to it: keep the one
+			// that a RunOnJVM on another goroutine may be using right now, as using a
+			// deleted global reference aborts the process.
+			C.deletePrevCtx(env, next)
+			return nil
+		}
+		currentCtx = next
+		C.deletePrevCtx(env, prev)
 		return nil
 	})
 }
@@ -124,17 +169,17 @@ func RunOnJVM(fn func(vm, env, ctx uintptr) error) error {
 		}
 
 		vm := uintptr(unsafe.Pointer(currentVM))
-		if err := fn(vm, uintptr(env), uintptr(currentCtx)); err != nil {
-			errch <- err
-			return
-		}
+		err := fn(vm, uintptr(env), uintptr(currentCtx))
 
+		// Clear an exception fn left pending even when it failed: on a thread that
+		// stays attached the next JNI call would abort the process.
 		if exc := C.checkException(env); exc != nil {
-			errch <- errors.New(C.GoString(exc))
+			if err == nil {
+				err = errors.New(C.GoString(exc))
+			}
 			C.free(unsafe.Pointer(exc))
-			return
 		}
-		errch <- nil
+		errch <- err
 	}()
 	return <-errch
 }

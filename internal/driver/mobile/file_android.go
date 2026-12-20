@@ -43,6 +43,10 @@ var _ io.ReadCloser = (*javaStream)(nil)
 // errStreamClosed is returned when attempting to use a closed stream
 var errStreamClosed = errors.New("stream is closed")
 
+// errStreamRead is returned when the content provider fails to read, as when a cloud
+// provider loses its connection
+var errStreamRead = errors.New("cannot read from stream")
+
 func (s *javaStream) Read(p []byte) (int, error) {
 	s.mu.Lock()
 	if s.closed || s.stream == nil {
@@ -56,6 +60,12 @@ func (s *javaStream) Read(p []byte) (int, error) {
 	err := app.RunOnJVM(func(_, env, ctx uintptr) error {
 		cCount := C.int(0)
 		cBytes := unsafe.Pointer(C.readStream(C.uintptr_t(env), C.uintptr_t(ctx), stream, C.int(len(p)), &cCount))
+		if cCount == -2 {
+			return errStreamRead // not io.EOF: that would silently truncate the file
+		}
+		if cCount == 0 {
+			return nil // nothing read, as for an empty p
+		}
 		if cCount == -1 || cBytes == nil {
 			return io.EOF
 		}
