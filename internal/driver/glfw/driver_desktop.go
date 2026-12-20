@@ -31,7 +31,7 @@ var (
 
 func (d *gLDriver) HasSecondaryDisplay() bool {
 	monitors := glfw.GetMonitors()
-	if len(monitors) == 1 {
+	if len(monitors) <= 1 {
 		return false
 	}
 

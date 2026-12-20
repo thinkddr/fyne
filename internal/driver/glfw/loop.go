@@ -2,6 +2,7 @@ package glfw
 
 import (
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +24,13 @@ type funcData struct {
 var (
 	funcQueue        = async.NewUnboundedChan[funcData]()
 	running, drained atomic.Bool
+	// queueStopped is closed by shutdown when it sets drained: the functions still
+	// in funcQueue will not run, so the callers waiting for one return.
+	queueStopped = make(chan struct{})
+	// queueLock is held for reading to send to funcQueue or to wake the main loop,
+	// and for writing by shutdown to set drained and terminate GLFW: nothing is
+	// sent after drained is set and no wake-up reaches a terminated GLFW.
+	queueLock sync.RWMutex
 
 	// queuedFuncs counts the functions sent to funcQueue that the main loop has not
 	// picked up yet. funcQueue forwards through a goroutine, so its Out channel can
@@ -47,7 +55,13 @@ const (
 // wakeMainLoop interrupts the main loop if it is waiting for events. Safe to call
 // from any goroutine; cheap when the loop is awake.
 func wakeMainLoop() {
-	if sleeping.Load() {
+	if !sleeping.Load() {
+		return
+	}
+
+	queueLock.RLock()
+	defer queueLock.RUnlock()
+	if !drained.Load() {
 		postEmptyEvent()
 	}
 }
@@ -66,27 +80,49 @@ func runOnMain(f func()) {
 // force a function f to run on the main thread and specify if we should wait for it to return
 func runOnMainWithWait(f func(), wait bool) {
 	// If we are on main before app run just execute - otherwise add it to the main queue and wait.
-	// We also need to run it as-is if the app is in the process of shutting down as the queue will be stopped.
-	if (!running.Load() && async.IsMainGoroutine()) || drained.Load() {
+	if !running.Load() && async.IsMainGoroutine() {
 		f()
 		return
+	}
+
+	if !wait {
+		if !queueOnMain(funcData{f: f}) {
+			f()
+		}
+		return
+	}
+
+	done := common.DonePool.Get()
+	defer common.DonePool.Put(done)
+	if !queueOnMain(funcData{f: f, done: done}) {
+		f()
+		return
+	}
+	select {
+	case <-done:
+	case <-queueStopped: // the app shut down before f could run
+	}
+}
+
+// queueOnMain sends a function to the main loop and wakes it up. It returns false
+// without sending once the app is shutting down, as the queue is stopped: the
+// caller then needs to run the function as-is.
+func queueOnMain(fn funcData) bool {
+	queueLock.RLock()
+	defer queueLock.RUnlock()
+	if drained.Load() {
+		return false
 	}
 
 	// Count the function BEFORE sending it and check `sleeping` after: with the loop
 	// setting `sleeping` before reading the counter, one of the two always sees the
 	// other and no function waits for the idle timeout.
 	queuedFuncs.Add(1)
-	if wait {
-		done := common.DonePool.Get()
-		defer common.DonePool.Put(done)
-
-		funcQueue.In() <- funcData{f: f, done: done}
-		wakeMainLoop()
-		<-done
-	} else {
-		funcQueue.In() <- funcData{f: f}
-		wakeMainLoop()
+	funcQueue.In() <- fn
+	if sleeping.Load() {
+		postEmptyEvent()
 	}
+	return true
 }
 
 func decideRepaint(visible, ready bool, checkDirtyAndClear func() bool) bool {
@@ -249,22 +285,20 @@ func (d *gLDriver) runQueuedFuncs() (quit bool) {
 }
 
 func (d *gLDriver) shutdown() {
+	// Stop the queue while no function is being sent to it: the callers waiting for
+	// a queued function are released and later callers run their function as-is,
+	// once GLFW is terminated. funcQueue is not closed, as its goroutine would then
+	// spin to deliver what it holds to a loop that no longer reads it.
+	queueLock.Lock()
+	drained.Store(true)
+	close(queueStopped)
 	d.Terminate()
+	queueLock.Unlock()
+
 	l := fyne.CurrentApp().Lifecycle().(*app.Lifecycle)
 	if f := l.OnStopped(); f != nil {
 		l.QueueEvent(f)
 	}
-
-	// as we are shutting down make sure we drain the pending funcQueue and close it out.
-	for len(funcQueue.Out()) > 0 {
-		f := <-funcQueue.Out()
-		queuedFuncs.Add(-1)
-		if f.done != nil {
-			f.done <- struct{}{}
-		}
-	}
-	drained.Store(true)
-	funcQueue.Close()
 }
 
 // nextWake is how long the loop may wait for events before it has to run again:

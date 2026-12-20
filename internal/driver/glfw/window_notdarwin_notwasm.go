@@ -8,6 +8,9 @@ type monitor = glfw.Monitor
 
 func (w *window) getSecondaryMonitor() *monitor {
 	primary := glfw.GetPrimaryMonitor()
+	if primary == nil { // no monitor connected
+		return nil
+	}
 	for _, m := range glfw.GetMonitors() {
 		if m.GetName() != primary.GetName() {
 			return m

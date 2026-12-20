@@ -24,6 +24,9 @@ func (w *window) doSetFullScreen2(full bool) {
 
 func (w *window) doApplyFullScreen(monitor *monitor, full bool) {
 	if full {
+		if monitor == nil { // no monitor connected
+			return
+		}
 		mode := monitor.GetVideoMode()
 		if mode == nil { // monitor was disconnected
 			return

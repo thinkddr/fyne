@@ -3,6 +3,8 @@
 package glfw
 
 import (
+	"errors"
+	"os"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -131,4 +133,13 @@ func Test_gLDriver_AbsolutePositionForObject(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestGLDriver_InitFailedExits(t *testing.T) {
+	code := -1
+	exitProcess = func(c int) { code = c }
+	defer func() { exitProcess = os.Exit }()
+
+	NewGLDriver().initFailed("test failure", errors.New("no display"))
+	assert.Equal(t, 1, code)
 }

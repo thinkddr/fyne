@@ -26,6 +26,9 @@ import (
 
 var curWindow *window
 
+// exitProcess ends the app when the driver cannot start, replaced in tests.
+var exitProcess = os.Exit
+
 // Declare conformity with Driver
 var _ fyne.Driver = (*gLDriver)(nil)
 
@@ -177,14 +180,12 @@ func (d *gLDriver) windowList() []fyne.Window {
 	return d.windows
 }
 
+// initFailed reports that GLFW or a window could not be set up and exits: the app
+// cannot show anything, and Quit cannot stop a loop that has not started yet, so
+// returning would leave it running invisibly.
 func (d *gLDriver) initFailed(msg string, err error) {
 	fyne.LogError(msg, err)
-
-	if !running.Load() {
-		d.Quit()
-	} else {
-		os.Exit(1)
-	}
+	exitProcess(1)
 }
 
 func (d *gLDriver) Run() {

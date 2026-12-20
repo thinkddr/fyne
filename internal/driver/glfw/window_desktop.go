@@ -5,6 +5,7 @@ package glfw
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	_ "image/png" // for the icon
 	"os"
@@ -203,6 +204,9 @@ func (w *window) doCenterOnScreen() {
 
 	// get window dimensions in pixels
 	monitor := w.getMonitorForWindow()
+	if monitor == nil { // no monitor connected
+		return
+	}
 	monMode := monitor.GetVideoMode()
 	if monMode == nil { // monitor was disconnected
 		return
@@ -850,7 +854,7 @@ func (w *window) create() {
 		pixHeight = 10
 	}
 
-	win, err := glfw.CreateWindow(pixWidth, pixHeight, w.title, nil, nil)
+	win, err := createGLFWWindow(pixWidth, pixHeight, w.title)
 	if err != nil {
 		w.driver.initFailed("window creation error", err)
 		return
@@ -923,6 +927,27 @@ func (w *window) create() {
 
 	// Initialize accessibility support
 	w.initAccessibilityForWindow()
+}
+
+// createGLFWWindow calls glfw.CreateWindow and returns an error for each way it can
+// fail: the binding panics if no pixel format matches (FormatUnavailable) and, for a
+// platform error, only logs it and returns no window and no error.
+func createGLFWWindow(width, height int, title string) (win *glfw.Window, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			glfwErr, ok := r.(*glfw.Error)
+			if !ok || glfwErr.Code != glfw.FormatUnavailable {
+				panic(r)
+			}
+			win, err = nil, glfwErr
+		}
+	}()
+
+	win, err = glfw.CreateWindow(width, height, title, nil, nil)
+	if err == nil && win == nil {
+		err = errors.New("platform error, see the log above")
+	}
+	return win, err
 }
 
 func (w *window) view() *glfw.Window {

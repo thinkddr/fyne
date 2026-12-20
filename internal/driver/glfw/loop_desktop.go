@@ -5,7 +5,6 @@ package glfw
 import (
 	"time"
 
-	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/internal/build"
 
 	"github.com/go-gl/glfw/v3.4/glfw"
@@ -26,16 +25,38 @@ func (d *gLDriver) initGLFW() {
 		glfw.InitHint(glfw.PlatformHint, int(glfw.PlatformWayland))
 	}
 
+	var platform glfw.Platform
 	err := glfw.Init()
+	if err == nil {
+		platform, err = initialisedPlatform()
+	}
 	if err != nil {
-		fyne.LogError("failed to initialise GLFW", err)
+		d.initFailed("failed to initialise GLFW, check that a display is available", err)
 		return
 	}
 
 	initCursors()
-	if glfw.GetPlatform() == glfw.PlatformWayland {
+	if platform == glfw.PlatformWayland {
 		build.IsWayland = true
 	}
+}
+
+// initialisedPlatform returns the platform GLFW runs on, or an error if it is not
+// initialised: glfw.Init returns no error for a platform error (such as a Wayland
+// display that cannot be connected to), it only logs it, and every later GLFW call
+// would then panic.
+func initialisedPlatform() (platform glfw.Platform, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			glfwErr, ok := r.(*glfw.Error)
+			if !ok {
+				panic(r)
+			}
+			err = glfwErr
+		}
+	}()
+
+	return glfw.GetPlatform(), nil
 }
 
 func (d *gLDriver) pollEvents() {
