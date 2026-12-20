@@ -62,8 +62,8 @@ jobs:
   ios-driver:
     runs-on: xcode-27
     # A passing simulator run takes 16-25 min for its two devices, so 30 left no
-    # margin and a slow runner was cancelled without a log. run.sh stops each
-    # device's UI tests after 20 min and prints why, well inside this limit.
+    # margin and a slow runner was cancelled without a log. run.sh ends itself
+    # after 35 min and prints why, well inside this limit.
     timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
@@ -129,13 +129,14 @@ jobs:
         timeout-minutes: 8
         run: |
           set +e
-          xcrun simctl list devices booted
+          # Every call is bounded: a struggling simulator service can stall any of them.
+          perl -e 'alarm shift @ARGV; exec @ARGV' 60 xcrun simctl list devices booted
           for f in "$RUNNER_TEMP"/geometry-*.stdout "$RUNNER_TEMP"/geometry-*.stderr; do
             [ -f "$f" ] && { echo "::group::$f"; tail -n 200 "$f"; echo "::endgroup::"; }
           done
-          for simulator in $(xcrun simctl list devices booted -j | python3 -c 'import json,sys; [print(d["udid"]) for r in json.load(sys.stdin)["devices"].values() for d in r]'); do
+          for simulator in $(perl -e 'alarm shift @ARGV; exec @ARGV' 60 xcrun simctl list devices booted -j | python3 -c 'import json,sys; [print(d["udid"]) for r in json.load(sys.stdin)["devices"].values() for d in r]'); do
             echo "::group::Simulator log $simulator (last 20 min)"
-            perl -e 'alarm shift @ARGV; exec @ARGV' 120 xcrun simctl spawn "$simulator" log show --style compact --last 20m \
+            perl -e 'alarm shift @ARGV; exec @ARGV' 90 xcrun simctl spawn "$simulator" log show --style compact --last 20m \
               --predicate 'process == "Geometry" OR process CONTAINS "GeometryUITests" OR eventMessage CONTAINS "io.fyne.geometry"' | tail -n 400
             echo "::endgroup::"
           done
