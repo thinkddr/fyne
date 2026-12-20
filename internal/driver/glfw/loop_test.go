@@ -132,7 +132,7 @@ func startTestHelper(t *testing.T, scenario string, env ...string) (string, erro
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^$")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^$") //nolint:gosec // G204: re-runs this test binary's own helper
 	cmd.Env = append(os.Environ(), testHelperEnv+"="+scenario)
 	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
