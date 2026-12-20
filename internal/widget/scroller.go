@@ -634,30 +634,12 @@ func (s *Scroll) Scrolled(ev *fyne.ScrollEvent) {
 		s.scrollBy(ev.Scrolled.DX, ev.Scrolled.DY)
 	}
 	if !scrollBarAlwaysVisible() {
-		wasScrolling := s.scrolling
-		s.scrolling = true
-		s.endScrollingAfterDelay()
-		if !wasScrolling {
-			s.offsetUpdated()
+		if !s.scrolling {
+			s.scrolling = true
+			s.refreshBars() // make the bars visible for the duration of this scroll
 		}
+		s.endScrollingAfterDelay()
 	}
-}
-
-// startScrolling shows the bars, where they only show while scrolling, until
-// endScrollingAfterDelay. It is for a drag: the bars stay while the finger is down,
-// even if it rests. It reports whether the bars were hidden and need a refresh.
-func (s *Scroll) startScrolling() bool {
-	if scrollBarAlwaysVisible() {
-		return false
-	}
-	if s.scrollEndTimer != nil {
-		s.scrollEndTimer.Stop()
-	}
-	if s.scrolling {
-		return false
-	}
-	s.scrolling = true
-	return true
 }
 
 // endScrollingAfterDelay hides the bars scrollEndDelay from now, unless scrolling

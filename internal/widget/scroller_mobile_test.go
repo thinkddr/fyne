@@ -4,7 +4,6 @@ package widget
 
 import (
 	"image/color"
-	"runtime"
 	"testing"
 	"time"
 
@@ -24,9 +23,6 @@ func withMobileScrollBars(t *testing.T) {
 	mobile, delay := mobileScrollBars, scrollEndDelay
 	t.Cleanup(func() { mobileScrollBars, scrollEndDelay = mobile, delay })
 	mobileScrollBars, scrollEndDelay = true, 50*time.Millisecond
-	if scrollBarAlwaysVisible() && runtime.GOOS == "darwin" {
-		t.Skip("the macOS preference shows the bars always")
-	}
 }
 
 func TestScroll_MobileBarsShowOnlyWhileDragging(t *testing.T) {

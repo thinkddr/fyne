@@ -23,8 +23,9 @@ func isScrollerPageOnTap() bool {
 // is set to "Always" (NSScrollerStyleLegacy = 0).
 // When set to "When scrolling" or "Automatically" (NSScrollerStyleOverlay = 1),
 // scroll bars should only appear on hover or while scrolling.
+// mobileScrollBars is false on macOS; tests turn it on to get the iOS and Android rules.
 func scrollBarAlwaysVisible() bool {
-	return C.getScrollerStyle() == 0
+	return !mobileScrollBars && C.getScrollerStyle() == 0
 }
 
 var (
