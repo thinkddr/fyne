@@ -249,3 +249,119 @@ func TestSetDroppedUnblocksBlockingEnqueueAndResumes(t *testing.T) {
 		t.Error("HasWork() = false after resuming foreground and enqueueing")
 	}
 }
+
+// TestNextBatchSkipsStaleEpochCalls proves that if an enqueue raced SetDropped(true)
+// and left an old-epoch blocking call in ctx.work, resuming foreground never
+// executes that stale call (avoiding C-string UAF and off-by-one retvalue).
+func TestNextBatchSkipsStaleEpochCalls(t *testing.T) {
+	ctx := newTestContext()
+
+	// Simulate an old-epoch blocking call that slipped into ctx.work across drop.
+	ctx.SetDropped(true)
+	ctx.SetDropped(false)
+	staleRet := make(chan uintptr, 1)
+	ctx.work <- call{blocking: true, epoch: 0, ret: staleRet}
+
+	freshRet := make(chan uintptr, 1)
+	freshEpoch := ctx.dropEpoch.Load()
+	ctx.work <- call{blocking: true, epoch: freshEpoch, ret: freshRet}
+
+	batch, ok := ctx.nextBatch(make([]call, 0, workbufLen))
+	if !ok {
+		t.Fatal("nextBatch returned ok=false although a fresh call was queued")
+	}
+	if len(batch) != 1 || batch[0].epoch != freshEpoch || batch[0].ret != freshRet {
+		t.Fatalf("nextBatch returned %+v, want only fresh epoch %d call", batch, freshEpoch)
+	}
+	select {
+	case v := <-staleRet:
+		t.Fatalf("stale call unexpectedly received return value %d", v)
+	default:
+	}
+}
+
+// TestSetDroppedConcurrentBlockingStress hammers SetDropped(true/false) against
+// concurrent blocking and non-blocking producers and a consumer draining batches,
+// ensuring zero deadlocks, zero off-by-one return mismatches, and zero races.
+func TestSetDroppedConcurrentBlockingStress(t *testing.T) {
+	ctx := newTestContext()
+
+	stop := make(chan struct{})
+	var consumerWG, producerWG sync.WaitGroup
+
+	// Consumer goroutine mirroring DoWork without real GL calls.
+	consumerWG.Add(1)
+	go func() {
+		defer consumerWG.Done()
+		queue := make([]call, 0, workbufLen)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			var ok bool
+			queue, ok = ctx.nextBatch(queue[:0])
+			if !ok {
+				select {
+				case <-ctx.workAvailable:
+				case <-stop:
+					return
+				case <-time.After(time.Millisecond):
+				}
+				continue
+			}
+			last := queue[len(queue)-1]
+			if last.blocking && last.ret != nil {
+				// Echo back the call's unique marker a0 to catch off-by-one mismatches.
+				last.ret <- last.args.a0
+			}
+		}
+	}()
+
+	// Producers issuing blocking and non-blocking calls concurrently.
+	for p := range 4 {
+		producerWG.Add(1)
+		go func(id int) {
+			defer producerWG.Done()
+			for i := 1; i <= 200; i++ {
+				marker := uintptr(id*10000 + i)
+				got := ctx.enqueue(call{
+					args:     fnargs{a0: marker},
+					blocking: i%2 == 0,
+				})
+				if i%2 == 0 && got != 0 && got != marker {
+					t.Errorf("blocking call %d received mismatched return %d (off-by-one)", marker, got)
+					return
+				}
+			}
+		}(p)
+	}
+
+	// Background/foreground toggler; ends in foreground (dropped=false) so all
+	// remaining producers complete promptly.
+	producerWG.Add(1)
+	go func() {
+		defer producerWG.Done()
+		for range 40 {
+			ctx.SetDropped(true)
+			time.Sleep(100 * time.Microsecond)
+			ctx.SetDropped(false)
+			time.Sleep(100 * time.Microsecond)
+		}
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		producerWG.Wait()
+		close(stop)
+		consumerWG.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("SetDropped concurrent stress test deadlocked")
+	}
+}

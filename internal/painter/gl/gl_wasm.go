@@ -60,6 +60,8 @@ var (
 	textureFilterToGL = [...]int32{gl.LINEAR, gl.NEAREST, gl.LINEAR}
 )
 
+func resetCompiledPrograms() {}
+
 func (p *painter) Init() {
 	p.ctx = &xjsContext{}
 	p.maxTextureSize = p.ctx.GetInteger(maxTextureSizeParam)

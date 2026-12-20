@@ -3,27 +3,49 @@
 #import <Foundation/Foundation.h>
 
 #import <stdbool.h>
+#include <string.h>
 
-NSArray *listForURL(const char* urlCstr) {
+static NSArray *listForURL(const char* urlCstr) {
+    if (urlCstr == NULL) {
+        return nil;
+    }
     NSString *urlStr = [NSString stringWithUTF8String:urlCstr];
-    NSURL *url = [NSURL URLWithString:urlStr];
+    NSURL *url = urlStr != nil ? [NSURL URLWithString:urlStr] : nil;
+    if (url == nil) {
+        return nil;
+    }
 
     return [[NSFileManager defaultManager] contentsOfDirectoryAtURL:url includingPropertiesForKeys:nil options:0 error:nil];
 }
 
 bool iosCanList(const char* url) {
-    return listForURL(url) != nil;
+    @autoreleasepool {
+        return listForURL(url) != nil;
+    }
 }
 
 bool iosCreateListable(const char* urlCstr) {
-    NSString *urlStr = [NSString stringWithUTF8String:urlCstr];
-    NSURL *url = [NSURL URLWithString:urlStr];
+    if (urlCstr == NULL) {
+        return false;
+    }
+    @autoreleasepool {
+        NSString *urlStr = [NSString stringWithUTF8String:urlCstr];
+        NSURL *url = urlStr != nil ? [NSURL URLWithString:urlStr] : nil;
+        if (url == nil) {
+            return false;
+        }
 
-    return [[NSFileManager defaultManager] createDirectoryAtURL:url withIntermediateDirectories:YES attributes:nil error:nil];
+        return [[NSFileManager defaultManager] createDirectoryAtURL:url withIntermediateDirectories:YES attributes:nil error:nil];
+    }
 }
 
 char* iosList(const char* url) {
-    NSArray *children = listForURL(url);
-
-    return (char *) [[children componentsJoinedByString:@"|"] UTF8String];
+    @autoreleasepool {
+        NSArray *children = listForURL(url);
+        if (children == nil) {
+            return NULL;
+        }
+        NSString *joined = [children componentsJoinedByString:@"|"];
+        return joined != nil ? strdup([joined UTF8String]) : NULL;
+    }
 }

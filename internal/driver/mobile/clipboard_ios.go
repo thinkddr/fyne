@@ -17,6 +17,10 @@ import "unsafe"
 // Content returns the clipboard content for iOS
 func (c mobileClipboard) Content() string {
 	content := C.getClipboardContent()
+	if content == nil {
+		return ""
+	}
+	defer C.free(unsafe.Pointer(content))
 
 	return C.GoString(content)
 }

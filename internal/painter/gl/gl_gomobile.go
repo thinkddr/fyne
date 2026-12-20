@@ -65,96 +65,74 @@ func (p *painter) glctx() gl.Context {
 	return p.contextProvider.Context().(gl.Context)
 }
 
+func resetCompiledPrograms() {
+	compiled = nil
+}
+
+func (p *painter) tryCompileMobilePrograms() ([]programState, error) {
+	specs := []struct {
+		name    string
+		bufSize int
+	}{
+		{"simple_es", 20},
+		{"blur_es", 20},
+		{"line_es", 24},
+		{"rectangle_es", 16},
+		{"round_rectangle_es", 16},
+		{"polygon_es", 16},
+		{"arc_es", 16},
+		{"bezier_curve_es", 16},
+		{"arbitrary_polygon_es", 16},
+		{"ellipse_es", 16},
+	}
+	progs := make([]programState, len(specs))
+	for i, spec := range specs {
+		vertexSrc, fragmentSrc := shaderSourceNamed(spec.name)
+		if vertexSrc == nil {
+			panic("shader not found: " + spec.name)
+		}
+		ref, err := p.createProgramFromSource(vertexSrc, fragmentSrc)
+		if err != nil {
+			return nil, err
+		}
+		progs[i] = programState{
+			ref:        ref,
+			buff:       p.createBuffer(spec.bufSize),
+			uniforms:   make(map[string]*uniformState),
+			attributes: make(map[string]Attribute),
+		}
+	}
+	return progs, nil
+}
+
 func (p *painter) Init() {
-	p.ctx = &mobileContext{glContext: p.contextProvider.Context().(gl.Context)}
+	rawCtx, ok := p.contextProvider.Context().(gl.Context)
+	if !ok || rawCtx == nil {
+		return
+	}
+	p.ctx = &mobileContext{glContext: rawCtx}
 	p.maxTextureSize = p.ctx.GetInteger(maxTextureSizeParam)
+	if p.maxTextureSize == 0 {
+		// GL worker is in background drop mode; defer initialization until foreground.
+		p.ctx = nil
+		return
+	}
 	p.blurSnapTexValid = false   // reset on context recreation; old texture IDs are no longer valid
 	p.blurKernelTexValid = false // kernel texture must also be re-created
 	p.glctx().Disable(gl.DepthTest)
 	p.glctx().Enable(gl.Blend)
 	if compiled == nil {
-		p.program = programState{
-			ref:        p.createProgram("simple_es"),
-			buff:       p.createBuffer(20),
-			uniforms:   make(map[string]*uniformState),
-			attributes: make(map[string]Attribute),
+		progs, err := p.tryCompileMobilePrograms()
+		if err != nil {
+			// If iOS entered background mid-Init, GL calls return 0; abort cleanly
+			// so the next foreground paint retries Init instead of panicking.
+			if p.ctx.GetInteger(maxTextureSizeParam) == 0 {
+				p.ctx = nil
+				return
+			}
+			panic(err)
 		}
-
-		p.blurProgram = programState{
-			ref:        p.createProgram("blur_es"),
-			buff:       p.createBuffer(20),
-			uniforms:   make(map[string]*uniformState),
-			attributes: make(map[string]Attribute),
-		}
-
-		p.lineProgram = programState{
-			ref:        p.createProgram("line_es"),
-			buff:       p.createBuffer(24),
-			uniforms:   make(map[string]*uniformState),
-			attributes: make(map[string]Attribute),
-		}
-
-		p.rectangleProgram = programState{
-			ref:        p.createProgram("rectangle_es"),
-			buff:       p.createBuffer(16),
-			uniforms:   make(map[string]*uniformState),
-			attributes: make(map[string]Attribute),
-		}
-
-		p.roundRectangleProgram = programState{
-			ref:        p.createProgram("round_rectangle_es"),
-			buff:       p.createBuffer(16),
-			uniforms:   make(map[string]*uniformState),
-			attributes: make(map[string]Attribute),
-		}
-
-		p.polygonProgram = programState{
-			ref:        p.createProgram("polygon_es"),
-			buff:       p.createBuffer(16),
-			uniforms:   make(map[string]*uniformState),
-			attributes: make(map[string]Attribute),
-		}
-
-		p.arcProgram = programState{
-			ref:        p.createProgram("arc_es"),
-			buff:       p.createBuffer(16),
-			uniforms:   make(map[string]*uniformState),
-			attributes: make(map[string]Attribute),
-		}
-
-		p.bezierCurveProgram = programState{
-			ref:        p.createProgram("bezier_curve_es"),
-			buff:       p.createBuffer(16),
-			uniforms:   make(map[string]*uniformState),
-			attributes: make(map[string]Attribute),
-		}
-
-		p.arbitraryPolygonProgram = programState{
-			ref:        p.createProgram("arbitrary_polygon_es"),
-			buff:       p.createBuffer(16),
-			uniforms:   make(map[string]*uniformState),
-			attributes: make(map[string]Attribute),
-		}
-
-		p.ellipseProgram = programState{
-			ref:        p.createProgram("ellipse_es"),
-			buff:       p.createBuffer(16),
-			uniforms:   make(map[string]*uniformState),
-			attributes: make(map[string]Attribute),
-		}
-
-		compiled = []programState{
-			p.program,
-			p.blurProgram,
-			p.lineProgram,
-			p.rectangleProgram,
-			p.roundRectangleProgram,
-			p.polygonProgram,
-			p.arcProgram,
-			p.bezierCurveProgram,
-			p.arbitraryPolygonProgram,
-			p.ellipseProgram,
-		}
+		compiled = progs
 	}
 
 	p.program = compiled[0]

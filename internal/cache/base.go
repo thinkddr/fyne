@@ -70,6 +70,7 @@ func Clean(canvasRefreshed bool) {
 	if canvasRefreshed {
 		// Destroy renderers on canvas refresh to avoid flickering screen.
 		destroyExpiredRenderers(then)
+		overrides.dropDead()
 		// canvases cache should be invalidated only on canvas refresh, otherwise there wouldn't
 		// be a way to recover them later
 		destroyExpiredCanvases(then)
@@ -105,6 +106,17 @@ func CleanCanvas(canvas fyne.Canvas) {
 func ResetThemeCaches() {
 	svgs.Clear()
 	fontSizeCache.Clear()
+}
+
+// PurgeMemory clears disposable CPU caches and marks GPU textures as expired so
+// they are freed on the next active GL pass without issuing GL calls off-thread
+// or while backgrounded on mobile.
+func PurgeMemory() {
+	svgs.Clear()
+	fontSizeCache.Clear()
+	blurKernels.Clear()
+	overrides.dropDead()
+	ExpireAllTextures()
 }
 
 // destroyExpiredCanvases deletes objects from the canvases cache.

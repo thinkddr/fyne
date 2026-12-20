@@ -6,4 +6,7 @@ package app
 // Only iOS needs this, so no-op here for everyone else.
 func BeginPaint() {}
 
+// CancelPaint aborts an unfinished BeginPaint on iOS; no-op elsewhere.
+func CancelPaint() {}
+
 func resetPainting() {}

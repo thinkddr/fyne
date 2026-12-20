@@ -3,5 +3,7 @@
 #import <Foundation/Foundation.h>
 
 void log_wrap(const char *logStr) {
-    NSLog(@"Fyne: %s", logStr);
+    @autoreleasepool {
+        NSLog(@"Fyne: %s", logStr);
+    }
 }

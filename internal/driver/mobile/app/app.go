@@ -106,12 +106,41 @@ type app struct {
 	bgMu         sync.Mutex
 	backgrounded atomic.Bool
 	bgCh         chan struct{}
+
+	glContextGen atomic.Uint64
+
+	memWarnMu       sync.Mutex
+	onMemoryWarning func()
 }
 
 // IsBackgrounded reports whether the platform has moved the app into the
 // background and paused GPU rendering (iOS).
 func IsBackgrounded() bool {
 	return theApp.backgrounded.Load()
+}
+
+// GLContextGeneration returns a monotonically increasing counter bumped each
+// time the native OpenGL ES context is torn down (e.g. iOS scene disconnect),
+// so the driver resets compiled shaders and texture handles before reusing GL.
+func GLContextGeneration() uint64 {
+	return theApp.glContextGen.Load()
+}
+
+// SetMemoryWarningHandler registers a callback invoked on OS memory warnings
+// before Go GC runs, allowing the mobile driver to purge Fyne caches.
+func SetMemoryWarningHandler(fn func()) {
+	theApp.memWarnMu.Lock()
+	theApp.onMemoryWarning = fn
+	theApp.memWarnMu.Unlock()
+}
+
+func (a *app) notifyMemoryWarning() {
+	a.memWarnMu.Lock()
+	fn := a.onMemoryWarning
+	a.memWarnMu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 func (a *app) setBackgrounded(bg bool) {

@@ -57,7 +57,7 @@ func (p *painter) freeTexture(obj fyne.CanvasObject) {
 		return
 	}
 
-	if cache.IsValid(texture) {
+	if p.ctx != nil && cache.IsValid(texture) {
 		p.ctx.DeleteTexture(Texture(texture))
 		p.logError()
 	}
@@ -84,9 +84,14 @@ func (p *painter) getTexture(object fyne.CanvasObject, creator func(canvasObject
 		if !ok {
 			tex := creator(object)
 			texture = cache.TextureType(tex)
+			if !cache.IsValid(texture) {
+				return noTexture, errors.New("no texture available")
+			}
 			cache.SetTextTexture(ent, texture, p.canvas, func() {
-				p.ctx.DeleteTexture(tex)
-				p.logError()
+				if p.ctx != nil {
+					p.ctx.DeleteTexture(tex)
+					p.logError()
+				}
 			})
 		}
 
@@ -97,6 +102,9 @@ func (p *painter) getTexture(object fyne.CanvasObject, creator func(canvasObject
 
 	if !ok {
 		texture = cache.TextureType(creator(object))
+		if !cache.IsValid(texture) {
+			return noTexture, errors.New("no texture available")
+		}
 		cache.SetTexture(object, texture, p.canvas)
 	}
 	if !cache.IsValid(texture) {
@@ -109,6 +117,9 @@ func (p *painter) imgToTexture(img image.Image, textureFilter canvas.ImageScale)
 	switch i := img.(type) {
 	case *image.Uniform:
 		texture := p.newTexture(textureFilter)
+		if !cache.IsValid(cache.TextureType(texture)) {
+			return noTexture
+		}
 		r, g, b, a := i.RGBA()
 		r8, g8, b8, a8 := uint8((r>>8)&0xff), uint8((g>>8)&0xff), uint8((b>>8)&0xff), uint8((a>>8)&0xff)
 		data := []uint8{r8, g8, b8, a8}
@@ -129,6 +140,9 @@ func (p *painter) imgToTexture(img image.Image, textureFilter canvas.ImageScale)
 		}
 
 		texture := p.newTexture(textureFilter)
+		if !cache.IsValid(cache.TextureType(texture)) {
+			return noTexture
+		}
 		p.ctx.TexImage2D(
 			texture2D,
 			0,
@@ -233,6 +247,9 @@ func (p *painter) clippedTextTexture(text *canvas.Text, visibleOffset, visibleWi
 	face := paint.CachedFontFace(text.TextStyle, text.FontSource, text)
 	paint.DrawStringOffset(img, text.Text, color, face.Fonts, text.TextSize, p.pixScale, text.TextStyle, offset)
 	texture := p.imgToTexture(img, canvas.ImageScaleSmooth)
+	if !cache.IsValid(cache.TextureType(texture)) {
+		return clippedTextTexture{texture: noTexture}
+	}
 
 	if p.clippedTextTextures == nil {
 		p.clippedTextTextures = make(map[*canvas.Text]clippedTextTexture)
@@ -248,8 +265,10 @@ func (p *painter) freeClippedTextTexture(text *canvas.Text) {
 	if !ok {
 		return
 	}
-	p.ctx.DeleteTexture(cached.texture)
-	p.logError()
+	if p.ctx != nil && cache.IsValid(cache.TextureType(cached.texture)) {
+		p.ctx.DeleteTexture(cached.texture)
+		p.logError()
+	}
 	delete(p.clippedTextTextures, text)
 }
 
@@ -261,6 +280,9 @@ func (p *painter) newTexture(textureFilter canvas.ImageScale) Texture {
 
 	texture := p.ctx.CreateTexture()
 	p.logError()
+	if !cache.IsValid(cache.TextureType(texture)) {
+		return noTexture
+	}
 	p.ctx.ActiveTexture(texture0)
 	p.ctx.BindTexture(texture2D, texture)
 	p.logError()

@@ -44,6 +44,7 @@ import (
 	"log"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -166,50 +167,34 @@ func updateConfig(width, height, orientation, top, bottom, left, right int32) {
 	}
 }
 
-// touchIDs is the current active touches. The position in the array
-// is the ID, the value is the UITouch* pointer value.
-//
-// It is widely reported that the iPhone can handle up to 5 simultaneous
-// touch events, while the iPad can handle 11.
-var touchIDs [11]uintptr
+// activeTouches maps native UITouch* pointers to touch.Sequence slots without
+// panicking if iOS drops touchesEnded/touchesCancelled across system gestures
+// or background transitions.
+var activeTouches touchTracker
 
 //export sendTouch
 func sendTouch(cTouch, cTouchType uintptr, x, y float32) {
-	id := -1
-	for i, val := range touchIDs {
-		if val == cTouch {
-			id = i
-			break
-		}
-	}
-	if id == -1 {
-		if touch.Type(cTouchType) != touch.TypeBegin {
-			return // An orphan move/end/cancel cannot allocate a new finger.
-		}
-		for i, val := range touchIDs {
-			if val == 0 {
-				touchIDs[i] = cTouch
-				id = i
-				break
-			}
-		}
-		if id == -1 {
-			panic("out of touchIDs")
-		}
-	}
-
 	t := touch.Type(cTouchType)
-	if t == touch.TypeEnd || t == touch.TypeCancel {
-		// UITouch identifies one finger for its complete lifetime. Releasing
-		// it must not invalidate the IDs of fingers that are still touching.
-		touchIDs[id] = 0
+	seq, ok := activeTouches.assign(cTouch, t)
+	if !ok {
+		return
 	}
 
 	theApp.events.In() <- touch.Event{
 		X:        x,
 		Y:        y,
-		Sequence: touch.Sequence(id),
+		Sequence: seq,
 		Type:     t,
+	}
+}
+
+//export cancelAllTouches
+func cancelAllTouches() {
+	for _, seq := range activeTouches.cancelAll() {
+		theApp.events.In() <- touch.Event{
+			Sequence: seq,
+			Type:     touch.TypeCancel,
+		}
 	}
 }
 
@@ -238,8 +223,11 @@ func urlOpened(raw *C.char) {
 }
 
 // painting is true from BeginPaint until drawloop takes the publish that ends
-// the frame. The UI thread reads it, so it has to be atomic.
-var painting atomic.Bool
+// the frame (or CancelPaint aborts it). The UI thread reads it, so it is atomic.
+var (
+	painting      atomic.Bool
+	cancelPaintCh = make(chan struct{}, 1)
+)
 
 // BeginPaint records that the driver is about to queue a frame's GL calls and
 // will follow them with a Publish.
@@ -247,11 +235,25 @@ func BeginPaint() {
 	if theApp.backgrounded.Load() {
 		return
 	}
+	select {
+	case <-cancelPaintCh:
+	default:
+	}
 	painting.Store(true)
+}
+
+// CancelPaint aborts an in-flight BeginPaint that returned early or panicked
+// before calling Publish, waking drawloop so the iOS main thread never hangs.
+func CancelPaint() {
+	resetPainting()
 }
 
 func resetPainting() {
 	painting.Store(false)
+	select {
+	case cancelPaintCh <- struct{}{}:
+	default:
+	}
 }
 
 func (a *app) currentBgCh() <-chan struct{} {
@@ -276,17 +278,37 @@ func isBackgrounded() C.bool {
 	return C.bool(theApp.backgrounded.Load())
 }
 
-// needsDraw reports whether the UI thread has pending changes to draw.
+//export resetGLContext
+func resetGLContext() {
+	theApp.glContextGen.Add(1)
+}
+
+// needsDraw reports what the UI thread should run on the next display link tick:
+// 0 = idle, 1 = active frame paint (present via GLKView.display),
+// 2 = off-frame GL maintenance (drain via drainGLWork without presenting).
 //
 //export needsDraw
 func needsDraw() C.int {
 	if theApp.backgrounded.Load() {
 		return 0
 	}
-	if painting.Load() || theApp.worker.HasWork() {
+	if painting.Load() {
 		return 1
 	}
+	if theApp.worker.HasWork() {
+		return 2
+	}
 	return 0
+}
+
+//export drainGLWork
+func drainGLWork() {
+	if theApp.backgrounded.Load() {
+		return
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	theApp.worker.DoWork()
 }
 
 //export drawloop
@@ -315,6 +337,10 @@ func drawloop() {
 		case <-bgCh:
 			painting.Store(false)
 			return
+		case <-cancelPaintCh:
+			if !painting.Load() {
+				return
+			}
 		case <-workAvailable: // loop round and run it
 		case <-theApp.publish:
 			painting.Store(false)
@@ -364,12 +390,18 @@ func (a *app) loop(ctx C.GLintptr) {
 }
 
 func cStringsForFilter(filter *FileFilter) (*C.char, *C.char) {
+	if filter == nil {
+		return C.CString(""), C.CString("")
+	}
 	mimes := strings.Join(filter.MimeTypes, "|")
 
 	// extensions must have the '.' removed for UTI lookups on iOS
-	extList := []string{}
+	extList := make([]string, 0, len(filter.Extensions))
 	for _, ext := range filter.Extensions {
-		extList = append(extList, ext[1:])
+		ext = strings.TrimPrefix(ext, ".")
+		if ext != "" {
+			extList = append(extList, ext)
+		}
 	}
 	exts := strings.Join(extList, "|")
 
@@ -390,14 +422,21 @@ var fileCallback func(string, func())
 
 //export filePickerReturned
 func filePickerReturned(str *C.char, urlPtr unsafe.Pointer) {
-	if fileCallback == nil {
+	cb := fileCallback
+	fileCallback = nil
+	if cb == nil {
+		if urlPtr != nil {
+			C.closeFileResource(urlPtr)
+		}
 		return
 	}
 
-	fileCallback(C.GoString(str), func() {
-		C.closeFileResource(urlPtr)
+	var closeOnce sync.Once
+	cb(C.GoString(str), func() {
+		closeOnce.Do(func() {
+			C.closeFileResource(urlPtr)
+		})
 	})
-	fileCallback = nil
 }
 
 func driverShowFileOpenPicker(callback func(string, func()), filter *FileFilter) {

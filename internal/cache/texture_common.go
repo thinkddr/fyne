@@ -1,6 +1,10 @@
 package cache
 
 import (
+	"cmp"
+	"runtime"
+	"slices"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/internal/async"
 )
@@ -8,7 +12,19 @@ import (
 var (
 	textTextures   async.Map[FontCacheEntry, *textureInfo]
 	objectTextures async.Map[fyne.CanvasObject, *textureInfo]
+
+	// maxTextTextures bounds cached text textures per canvas on memory-constrained
+	// mobile platforms so long scrolling sessions do not exhaust GPU/Jetsam memory.
+	// Zero disables the cap (desktop).
+	maxTextTextures = defaultMaxTextTextures()
 )
+
+func defaultMaxTextTextures() int {
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		return 512
+	}
+	return 0
+}
 
 // DeleteTexture deletes the texture from the cache map.
 func DeleteTexture(obj fyne.CanvasObject) {
@@ -51,12 +67,46 @@ func RangeExpiredTexturesFor(canvas fyne.Canvas, f func(fyne.CanvasObject)) {
 		return true
 	})
 
+	if limit := maxTextTextures; limit > 0 && textTextures.Len() > limit {
+		trimTextTexturesFor(canvas, limit)
+	}
+
 	objectTextures.Range(func(obj fyne.CanvasObject, tinfo *textureInfo) bool {
 		if tinfo.isExpired(now) && tinfo.canvas == canvas {
 			f(obj)
 		}
 		return true
 	})
+}
+
+type textTexEntry struct {
+	key     FontCacheEntry
+	tinfo   *textureInfo
+	expires int64
+}
+
+func trimTextTexturesFor(canvas fyne.Canvas, limit int) {
+	var entries []textTexEntry
+	textTextures.Range(func(key FontCacheEntry, tinfo *textureInfo) bool {
+		if tinfo.canvas == canvas {
+			entries = append(entries, textTexEntry{
+				key:     key,
+				tinfo:   tinfo,
+				expires: tinfo.expires.Load(),
+			})
+		}
+		return true
+	})
+	if len(entries) <= limit {
+		return
+	}
+	slices.SortFunc(entries, func(a, b textTexEntry) int {
+		return cmp.Compare(a.expires, b.expires)
+	})
+	for _, e := range entries[:len(entries)-limit] {
+		textTextures.Delete(e.key)
+		e.tinfo.textFree()
+	}
 }
 
 // RangeTexturesFor range over the textures for the specified canvas.
@@ -80,6 +130,42 @@ func DeleteTextTexturesFor(canvas fyne.Canvas) {
 		if tinfo.canvas == canvas {
 			textTextures.Delete(key)
 			tinfo.textFree()
+		}
+		return true
+	})
+}
+
+// DropTexturesFor removes all cached texture entries for the given canvas
+// without calling GL DeleteTexture. Used when the underlying GL context has
+// been destroyed (such as an iOS scene disconnect) so stale texture IDs are
+// never reused or deleted against a newly created context.
+func DropTexturesFor(canvas fyne.Canvas) {
+	textTextures.Range(func(key FontCacheEntry, tinfo *textureInfo) bool {
+		if tinfo.canvas == canvas {
+			textTextures.Delete(key)
+		}
+		return true
+	})
+	objectTextures.Range(func(obj fyne.CanvasObject, tinfo *textureInfo) bool {
+		if tinfo.canvas == canvas {
+			objectTextures.Delete(obj)
+		}
+		return true
+	})
+}
+
+// ExpireAllTextures marks all cached textures as expired so they are freed on
+// the next painter pass. Safe to call from any goroutine without a GL context.
+func ExpireAllTextures() {
+	textTextures.Range(func(_ FontCacheEntry, tinfo *textureInfo) bool {
+		if tinfo != nil {
+			tinfo.expires.Store(0)
+		}
+		return true
+	})
+	objectTextures.Range(func(_ fyne.CanvasObject, tinfo *textureInfo) bool {
+		if tinfo != nil {
+			tinfo.expires.Store(0)
 		}
 		return true
 	})

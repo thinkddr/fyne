@@ -24,6 +24,7 @@ struct utsname sysInfo;
 - (void)updateGeometry;
 - (void)pauseRendering;
 - (void)resumeRendering;
+- (void)teardown;
 @end
 
 @interface GoInputView : UITextField<UITextFieldDelegate>
@@ -94,8 +95,10 @@ static void scheduleBackgroundRefresh(double seconds) {
 // Background remote notifications (mobile.RemoteNotificationDriver): the app declares
 // the mode in UIBackgroundModes, and the bundle is readable before UIKit launches.
 bool remoteNotificationsDeclared(void) {
-	NSArray *modes = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIBackgroundModes"];
-	return [modes isKindOfClass:[NSArray class]] && [modes containsObject:@"remote-notification"];
+	@autoreleasepool {
+		NSArray *modes = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIBackgroundModes"];
+		return [modes isKindOfClass:[NSArray class]] && [modes containsObject:@"remote-notification"];
+	}
 }
 
 // No permission prompt: a background notification shows nothing. The token arrives in
@@ -132,6 +135,13 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 }
 
 @implementation GoAppAppDelegate
+- (void)dealloc {
+	[_controller teardown];
+	[_controller release];
+	[_window release];
+	[super dealloc];
+}
+
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     int scale = 1;
     if ([[UIScreen mainScreen] respondsToSelector:@selector(displayLinkWithTarget:selector:)]) {
@@ -231,10 +241,12 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 }
 
 - (void)applicationWillResignActive:(UIApplication *)application {
+	cancelAllTouches();
 	lifecycleVisible();
 }
 
 - (void)applicationDidEnterBackground:(UIApplication *)application {
+	cancelAllTouches();
 	[self.controller pauseRendering];
 	lifecycleAlive();
 	scheduleBackgroundRefresh(backgroundRefreshInterval());
@@ -257,7 +269,8 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
     NSURL* toClose = NULL;
     BOOL secured = [url startAccessingSecurityScopedResource];
     if (secured) {
-        toClose = url;
+        // Retain for Go: closeFileResource releases it when the reader/writer closes.
+        toClose = [url retain];
     }
 
     filePickerReturned((char*)[[url description] UTF8String], toClose);
@@ -278,11 +291,21 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 // from the application delegate: incoming URLs, Universal Links and the foreground and
 // background transitions.
 @implementation GoAppSceneDelegate
+- (void)dealloc {
+	[_pendingConnection release];
+	[_window release];
+	[super dealloc];
+}
+
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
 	if (![scene isKindOfClass:[UIWindowScene class]]) {
 		return;
 	}
 	GoAppAppDelegate *app = (GoAppAppDelegate *)[UIApplication sharedApplication].delegate;
+	if (app.controller != nil) {
+		[app.controller teardown];
+		app.controller = nil;
+	}
 	self.window = [[[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene] autorelease];
 	app.controller = [[[GoAppAppController alloc] initWithNibName:nil bundle:nil] autorelease];
 	self.window.rootViewController = app.controller;
@@ -304,6 +327,20 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 	// update insets once key window is set
 	[app.controller updateGeometry];
 	[self goScene:scene connectWithOptions:connectionOptions];
+}
+
+- (void)sceneDidDisconnect:(UIScene *)scene {
+	cancelAllTouches();
+	GoAppAppDelegate *app = (GoAppAppDelegate *)[UIApplication sharedApplication].delegate;
+	if (app.window == self.window) {
+		[app.controller teardown];
+		app.controller = nil;
+		app.window = nil;
+	}
+	self.window.rootViewController = nil;
+	self.window = nil;
+	self.pendingConnection = nil;
+	lifecycleAlive();
 }
 
 - (void)goScene:(UIScene *)scene connectWithOptions:(UISceneConnectionOptions *)connectionOptions {
@@ -364,10 +401,12 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 }
 
 - (void)sceneWillResignActive:(UIScene *)scene {
+	cancelAllTouches();
 	lifecycleVisible();
 }
 
 - (void)sceneDidEnterBackground:(UIScene *)scene {
+	cancelAllTouches();
 	GoAppAppDelegate *app = (GoAppAppDelegate *)[UIApplication sharedApplication].delegate;
 	[app.controller pauseRendering];
 	lifecycleAlive();
@@ -403,38 +442,45 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 
 - (void)viewDidLoad {
 	[super viewDidLoad];
-	self.context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
-	self.inputView = [[GoInputView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+	self.context = [[[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2] autorelease];
+	self.inputView = [[[GoInputView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)] autorelease];
 	self.inputView.delegate = self.inputView;
 	self.inputView.autocapitalizationType = UITextAutocapitalizationTypeNone;
 	self.inputView.autocorrectionType = UITextAutocorrectionTypeNo;
 	[self.view addSubview:self.inputView];
 	self.glview = (GLKView*)self.view;
-	self.glview.drawableDepthFormat = GLKViewDrawableDepthFormat24;
+	// Fyne disables GL_DEPTH_TEST on mobile; skip allocating an unused 24-bit depth buffer.
+	self.glview.drawableDepthFormat = GLKViewDrawableDepthFormatNone;
 	self.glview.multipleTouchEnabled = true; // TODO expose setting to user.
 	self.glview.context = self.context;
 	self.glview.userInteractionEnabled = YES;
 	self.keyboardFrame = CGRectNull;
-	//self.glview.enableSetNeedsDisplay = YES; // only invoked once
 
-	// Do not use the GLKViewController draw loop.
-	//self.paused = YES;
-	//self.resumeOnDidBecomeActive = NO;
-	//self.preferredFramesPerSecond = 0;
+	// Permanently disable GLKViewController's own 30 FPS draw loop; without
+	// resumeOnDidBecomeActive = NO it resumes automatically on every activation
+	// and calls [GLKView display] unconditionally, risking background GPU kills
+	// (gpus_ReturnNotPermittedKillClient) and continuous idle framebuffer presents.
+	self.paused = YES;
+	self.resumeOnDidBecomeActive = NO;
+	self.pauseOnWillResignActive = YES;
+	self.preferredFramesPerSecond = 0;
 
     self.glview.enableSetNeedsDisplay = NO;
     self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(render:)];
     self.displayLink.paused = (isBackgrounded() || [UIApplication sharedApplication].applicationState == UIApplicationStateBackground);
-    [self.displayLink addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSDefaultRunLoopMode];
+    [self.displayLink addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSRunLoopCommonModes];
 }
 
 - (void)pauseRendering {
+	BOOL wasBackgrounded = isBackgrounded();
+	self.paused = YES;
 	self.displayLink.paused = YES;
 	enterBackground();
-	if (self.context != nil) {
+	if (!wasBackgrounded && self.context != nil) {
 		// Apple TN2277: finish all submitted OpenGL ES commands and detach the context
-		// before returning from the background transition so iOS does not kill the
-		// app with gpus_ReturnNotPermittedKillClient on suspend.
+		// once on the foreground-to-background transition so iOS does not kill the
+		// app with gpus_ReturnNotPermittedKillClient on suspend. Never call glFinish
+		// again if already backgrounded (e.g. duplicate callbacks or scene disconnect).
 		if ([EAGLContext setCurrentContext:self.context]) {
 			glFinish();
 			[EAGLContext setCurrentContext:nil];
@@ -443,13 +489,32 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 }
 
 - (void)resumeRendering {
+	self.paused = YES;
 	leaveBackground();
 	self.displayLink.paused = NO;
 }
 
-- (void)dealloc {
+- (void)teardown {
+	[self pauseRendering];
+	[[NSNotificationCenter defaultCenter] removeObserver:self];
 	[self.displayLink invalidate];
 	self.displayLink = nil;
+	if (self.glview != nil) {
+		self.glview.context = nil;
+	}
+	if (self.context != nil) {
+		self.context = nil;
+		resetGLContext();
+	}
+}
+
+- (void)dealloc {
+	[[NSNotificationCenter defaultCenter] removeObserver:self];
+	[self.displayLink invalidate];
+	[_displayLink release];
+	[_inputView release];
+	[_glview release];
+	[_context release];
 	[super dealloc];
 }
 
@@ -509,8 +574,15 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
     if (self.displayLink.paused || isBackgrounded() || [UIApplication sharedApplication].applicationState == UIApplicationStateBackground) {
         return;
     }
-    if (needsDraw()) {
+    int drawState = needsDraw();
+    if (drawState == 1) {
         [self.glview display];
+    } else if (drawState == 2 && self.context != nil) {
+        // Drain off-frame GL maintenance (such as DeleteTexture) without calling
+        // [GLKView display], which would present an unrendered backbuffer.
+        if ([EAGLContext setCurrentContext:self.context]) {
+            drainGLWork();
+        }
     }
 }
 
@@ -613,10 +685,12 @@ void runApp(void) {
 }
 
 void makeCurrentContext(GLintptr context) {
-	EAGLContext* ctx = (EAGLContext*)context;
-	if (![EAGLContext setCurrentContext:ctx]) {
-		// TODO(crawshaw): determine how terrible this is. Exit?
-		NSLog(@"failed to set current context");
+	@autoreleasepool {
+		EAGLContext* ctx = (EAGLContext*)context;
+		if (![EAGLContext setCurrentContext:ctx]) {
+			// TODO(crawshaw): determine how terrible this is. Exit?
+			NSLog(@"failed to set current context");
+		}
 	}
 }
 
@@ -654,45 +728,49 @@ bool isDark() {
 #define NUMBER_KEYBOARD_CODE 2
 
 void showKeyboard(int keyboardType) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
-        GoInputView *view = appDelegate.controller.inputView;
-        if (view == nil) {
-            return;
-        }
-        switch (keyboardType)
-        {
-            case DEFAULT_KEYBOARD_CODE:
-                [view setKeyboardType:UIKeyboardTypeDefault];
-                [view setReturnKeyType:UIReturnKeyDefault];
-                break;
-            case SINGLELINE_KEYBOARD_CODE:
-                [view setKeyboardType:UIKeyboardTypeDefault];
-                [view setReturnKeyType:UIReturnKeyDone];
-                break;
-            case NUMBER_KEYBOARD_CODE:
-                [view setKeyboardType:UIKeyboardTypeNumberPad];
-                [view setReturnKeyType:UIReturnKeyDone];
-                break;
-            default:
-                NSLog(@"unknown keyboard type, use default");
-                [view setKeyboardType:UIKeyboardTypeDefault];
-                [view setReturnKeyType:UIReturnKeyDefault];
-                break;
-        }
-        // refresh settings if keyboard is already open
-        [view reloadInputViews];
+    @autoreleasepool {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
+            GoInputView *view = appDelegate.controller.inputView;
+            if (view == nil) {
+                return;
+            }
+            switch (keyboardType)
+            {
+                case DEFAULT_KEYBOARD_CODE:
+                    [view setKeyboardType:UIKeyboardTypeDefault];
+                    [view setReturnKeyType:UIReturnKeyDefault];
+                    break;
+                case SINGLELINE_KEYBOARD_CODE:
+                    [view setKeyboardType:UIKeyboardTypeDefault];
+                    [view setReturnKeyType:UIReturnKeyDone];
+                    break;
+                case NUMBER_KEYBOARD_CODE:
+                    [view setKeyboardType:UIKeyboardTypeNumberPad];
+                    [view setReturnKeyType:UIReturnKeyDone];
+                    break;
+                default:
+                    NSLog(@"unknown keyboard type, use default");
+                    [view setKeyboardType:UIKeyboardTypeDefault];
+                    [view setReturnKeyType:UIReturnKeyDefault];
+                    break;
+            }
+            // refresh settings if keyboard is already open
+            [view reloadInputViews];
 
-        [view becomeFirstResponder];
-    });
+            [view becomeFirstResponder];
+        });
+    }
 }
 
 void hideKeyboard() {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
-        GoInputView *view = appDelegate.controller.inputView;
-        [view resignFirstResponder];
-    });
+    @autoreleasepool {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
+            GoInputView *view = appDelegate.controller.inputView;
+            [view resignFirstResponder];
+        });
+    }
 }
 
 NSMutableArray *docTypesForMimeExts(char *mimes, char *exts) {
@@ -706,9 +784,10 @@ NSMutableArray *docTypesForMimeExts(char *mimes, char *exts) {
             NSArray *mimeItems = [mimeList componentsSeparatedByString:@"|"];
 
             for (NSString *mime in mimeItems)  {
-                NSString *UTI = (NSString *) UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType, (CFStringRef)mime, NULL);
-
-                [docTypes addObject:UTI];
+                NSString *UTI = [(NSString *)UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType, (CFStringRef)mime, NULL) autorelease];
+                if (UTI != nil) {
+                    [docTypes addObject:UTI];
+                }
             }
         }
     } else if (exts != NULL && strlen(exts) > 0) {
@@ -716,11 +795,13 @@ NSMutableArray *docTypesForMimeExts(char *mimes, char *exts) {
         NSArray *extItems = [extList componentsSeparatedByString:@"|"];
 
         for (NSString *ext in extItems)  {
-            NSString *UTI = (NSString *) UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension, (CFStringRef)ext, NULL);
-
-            [docTypes addObject:UTI];
+            NSString *UTI = [(NSString *)UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension, (CFStringRef)ext, NULL) autorelease];
+            if (UTI != nil) {
+                [docTypes addObject:UTI];
+            }
         }
-    } else {
+    }
+    if ([docTypes count] == 0) {
         [docTypes addObject:@"public.data"];
     }
 
@@ -728,50 +809,56 @@ NSMutableArray *docTypesForMimeExts(char *mimes, char *exts) {
 }
 
 void showFileOpenPicker(char* mimes, char *exts) {
-    // Copy C strings before returning to Go (which frees them via defer C.free),
-    // and construct/present UIKit objects strictly on the main thread.
-    NSMutableArray *docTypes = [docTypesForMimeExts(mimes, exts) retain];
+    @autoreleasepool {
+        // Copy C strings before returning to Go (which frees them via defer C.free),
+        // and construct/present UIKit objects strictly on the main thread.
+        NSMutableArray *docTypes = [docTypesForMimeExts(mimes, exts) retain];
 
-    dispatch_async(dispatch_get_main_queue(), ^{
-        GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
-        if (appDelegate.controller != nil) {
-            UIDocumentPickerViewController *documentPicker = [[[UIDocumentPickerViewController alloc]
-                initWithDocumentTypes:docTypes inMode:UIDocumentPickerModeOpen] autorelease];
-            documentPicker.delegate = (id) appDelegate;
-            [appDelegate.controller presentViewController:documentPicker animated:YES completion:nil];
-        }
-        [docTypes release];
-    });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
+            if (appDelegate.controller != nil) {
+                UIDocumentPickerViewController *documentPicker = [[[UIDocumentPickerViewController alloc]
+                    initWithDocumentTypes:docTypes inMode:UIDocumentPickerModeOpen] autorelease];
+                documentPicker.delegate = (id) appDelegate;
+                [appDelegate.controller presentViewController:documentPicker animated:YES completion:nil];
+            }
+            [docTypes release];
+        });
+    }
 }
 
 void showFileSavePicker(char* mimes, char *exts) {
-    NSMutableArray *docTypes = [docTypesForMimeExts(mimes, exts) retain];
+    @autoreleasepool {
+        NSMutableArray *docTypes = [docTypesForMimeExts(mimes, exts) retain];
 
-    NSURL *temporaryDirectoryURL = [NSURL fileURLWithPath: NSTemporaryDirectory() isDirectory: YES];
-    NSURL *temporaryFileURL = [[temporaryDirectoryURL URLByAppendingPathComponent:@"filename"] retain];
+        NSURL *temporaryDirectoryURL = [NSURL fileURLWithPath: NSTemporaryDirectory() isDirectory: YES];
+        NSURL *temporaryFileURL = [[temporaryDirectoryURL URLByAppendingPathComponent:@"filename"] retain];
 
-    char* bytes = "\n";
-    NSData *data = [NSData dataWithBytes:bytes length:1];
-    [data writeToURL:temporaryFileURL atomically:YES];
+        char* bytes = "\n";
+        NSData *data = [NSData dataWithBytes:bytes length:1];
+        [data writeToURL:temporaryFileURL atomically:YES];
 
-    dispatch_async(dispatch_get_main_queue(), ^{
-        GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
-        if (appDelegate.controller != nil) {
-            UIDocumentPickerViewController *documentPicker = [[[UIDocumentPickerViewController alloc]
-                initWithURL:temporaryFileURL inMode:UIDocumentPickerModeMoveToService] autorelease];
-            documentPicker.delegate = (id) appDelegate;
-            [appDelegate.controller presentViewController:documentPicker animated:YES completion:nil];
-        }
-        [temporaryFileURL release];
-        [docTypes release];
-    });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GoAppAppDelegate *appDelegate = (GoAppAppDelegate *)[[UIApplication sharedApplication] delegate];
+            if (appDelegate.controller != nil) {
+                UIDocumentPickerViewController *documentPicker = [[[UIDocumentPickerViewController alloc]
+                    initWithURL:temporaryFileURL inMode:UIDocumentPickerModeMoveToService] autorelease];
+                documentPicker.delegate = (id) appDelegate;
+                [appDelegate.controller presentViewController:documentPicker animated:YES completion:nil];
+            }
+            [temporaryFileURL release];
+            [docTypes release];
+        });
+    }
 }
 
 void closeFileResource(void* urlPtr) {
     if (urlPtr == NULL) {
         return;
     }
-
-    NSURL* url = (NSURL*) urlPtr;
-    [url stopAccessingSecurityScopedResource];
+    @autoreleasepool {
+        NSURL* url = (NSURL*) urlPtr;
+        [url stopAccessingSecurityScopedResource];
+        [url release];
+    }
 }

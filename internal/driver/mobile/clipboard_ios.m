@@ -2,14 +2,21 @@
 
 #import <UIKit/UIKit.h>
 #import <MobileCoreServices/MobileCoreServices.h>
+#include <string.h>
 
 void setClipboardContent(char *content) {
-    NSString *value = [NSString stringWithUTF8String:content];
-    [[UIPasteboard generalPasteboard] setString:value];
+    @autoreleasepool {
+        NSString *value = content != NULL ? [NSString stringWithUTF8String:content] : @"";
+        [[UIPasteboard generalPasteboard] setString:value ?: @""];
+    }
 }
 
 char *getClipboardContent() {
-    NSString *str = [[UIPasteboard generalPasteboard] string];
-
-    return (char *) [str UTF8String];
+    @autoreleasepool {
+        NSString *str = [[UIPasteboard generalPasteboard] string];
+        if (str == nil) {
+            return NULL;
+        }
+        return strdup([str UTF8String]);
+    }
 }

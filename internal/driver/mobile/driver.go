@@ -63,6 +63,7 @@ type driver struct {
 	painting        bool
 	lastPaintSent   time.Time
 	drawTicker      *time.Ticker
+	glGeneration    uint64
 	running         bool
 	queuedFuncs     *async.UnboundedChan[func()]
 }
@@ -180,6 +181,7 @@ func (d *driver) Run() {
 	app.Main(func(a app.App) {
 		async.SetMainGoroutine()
 		d.app = a
+		app.SetMemoryWarningHandler(d.onMemoryWarning)
 
 		fyne.CurrentApp().Settings().AddListener(func(s fyne.Settings) {
 			painter.ClearFontCache()
@@ -348,11 +350,10 @@ func (d *driver) handleLifecycle(e lifecycle.Event, w *window) {
 		}
 	case lifecycle.CrossOff: // will enter background
 		if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
-			if d.glctx != nil && !app.IsBackgrounded() {
+			d.syncGLContext()
+			if c.initialized && c.Painter().IsInitialized() && d.glctx != nil && !app.IsBackgrounded() {
 				s := fyne.NewSize(float32(d.currentSize.WidthPx)/c.scale, float32(d.currentSize.HeightPx)/c.scale)
-				app.BeginPaint()
-				d.paintWindow(w, s)
-				d.app.Publish()
+				d.paintFrame(w, s)
 			}
 		}
 		if f := fyne.CurrentApp().Lifecycle().(*intapp.Lifecycle).OnExitedForeground(); f != nil {
@@ -361,41 +362,98 @@ func (d *driver) handleLifecycle(e lifecycle.Event, w *window) {
 	}
 }
 
+func (d *driver) onMemoryWarning() {
+	painter.ClearFontCache()
+	cache.PurgeMemory()
+}
+
+func (d *driver) syncGLContext() {
+	gen := app.GLContextGeneration()
+	if gen == d.glGeneration {
+		return
+	}
+	d.glGeneration = gen
+	for _, win := range d.windows {
+		c := win.Canvas().(*canvas)
+		c.initialized = false
+		c.Painter().ResetContext()
+		cache.DropTexturesFor(c)
+		c.SetDirty()
+	}
+}
+
+func (d *driver) paintFrame(w *window, size fyne.Size) {
+	published := false
+	app.BeginPaint()
+	defer func() {
+		if !published {
+			app.CancelPaint()
+		}
+	}()
+	d.paintWindow(w, size)
+	d.app.Publish()
+	published = true
+}
+
 func (d *driver) handlePaint(e paint.Event, w *window) {
 	c := w.Canvas().(*canvas)
 	if e.Window != 0 { // not all paint events come from hardware
 		w.handle = e.Window
 	}
 	d.painting = false
-	if d.glctx == nil || e.External {
+	if d.glctx == nil || e.External || app.IsBackgrounded() {
 		return
 	}
 
+	d.syncGLContext()
 	d.animation.TickAnimations()
-	needsInit := !c.initialized
-	canvasNeedRefresh := c.FreeDirtyTextures() > 0 || c.CheckDirtyAndClear()
+	needsInit := !c.initialized || !c.Painter().IsInitialized()
+	var freed uint64
+	if !needsInit {
+		freed = c.FreeDirtyTextures()
+	}
+	canvasNeedRefresh := freed > 0 || c.CheckDirtyAndClear()
 	if !needsInit && !canvasNeedRefresh {
 		cache.Clean(false)
 		return
 	}
 
-	// Everything below queues GL calls that only the UI thread can run, and it blocks on each one.
-	app.BeginPaint()
-
-	if needsInit {
-		c.initialized = true
-		c.Painter().Init() // we cannot init until the context is set above
-	}
-
+	// Run pure-Go layout before BeginPaint so the iOS UI thread (drawloop) is
+	// never blocked waiting on Go layout or widget Resize callbacks.
 	newSize := fyne.NewSize(float32(d.currentSize.WidthPx)/c.scale, float32(d.currentSize.HeightPx)/c.scale)
 	if c.EnsureMinSize() {
 		c.sizeContent(newSize) // force resize of content
 	} else { // if screen changed
 		w.Resize(newSize)
 	}
+	if app.IsBackgrounded() {
+		c.SetDirty()
+		return
+	}
+
+	// Everything below queues GL calls that only the UI thread can run, and it blocks on each one.
+	published := false
+	app.BeginPaint()
+	defer func() {
+		if !published {
+			app.CancelPaint()
+		}
+	}()
+
+	if needsInit {
+		c.Painter().Init() // we cannot init until the context is set above
+		if !c.Painter().IsInitialized() || app.IsBackgrounded() {
+			c.initialized = false
+			c.SetDirty()
+			return
+		}
+		c.initialized = true
+		c.FreeDirtyTextures()
+	}
 
 	d.paintWindow(w, newSize)
 	d.app.Publish()
+	published = true
 	w.updateAccessibility()
 	cache.Clean(true)
 }

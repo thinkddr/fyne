@@ -9,6 +9,9 @@ import (
 	"fyne.io/fyne/v2"
 	fynecanvas "fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	intapp "fyne.io/fyne/v2/internal/app"
+	"fyne.io/fyne/v2/internal/cache"
+	"fyne.io/fyne/v2/internal/driver/mobile/event/lifecycle"
 	"fyne.io/fyne/v2/widget"
 )
 
@@ -95,3 +98,55 @@ func TestDoFromGoroutineBeforeRunIsQueued(t *testing.T) {
 		t.Fatal("the queued fn did not run")
 	}
 }
+
+// Resigning active before the first handlePaint initialized the GL painter
+// (e.g. Face ID / system alert at launch) must not dereference a nil GL context.
+func TestHandleLifecycle_ResignActiveBeforeInitDoesNotPanic(t *testing.T) {
+	d := NewGoMobileDriver().(*driver)
+	w := d.CreateWindow("main").(*window)
+	c := w.Canvas().(*canvas)
+	c.initialized = false
+
+	// Install a minimal current app with a real internal Lifecycle so handleLifecycle runs.
+	prev := fyne.CurrentApp()
+	defer fyne.SetCurrentApp(prev)
+	exited := false
+	lc := &intapp.Lifecycle{}
+	lc.SetOnExitedForeground(func() { exited = true })
+	fyne.SetCurrentApp(&lifecycleStubApp{App: prev, lc: lc})
+
+	assert.NotPanics(t, func() {
+		d.handleLifecycle(lifecycle.Event{
+			From: lifecycle.StageFocused,
+			To:   lifecycle.StageVisible,
+		}, w)
+	})
+	assert.True(t, exited)
+}
+
+func TestSyncGLContext_ResetsCanvasAndDropsTextures(t *testing.T) {
+	d := NewGoMobileDriver().(*driver)
+	w := d.CreateWindow("main").(*window)
+	c := w.Canvas().(*canvas)
+	c.initialized = true
+	d.glGeneration = 99 // differs from app.GLContextGeneration() (0)
+
+	freed := false
+	ent := cache.FontCacheEntry{Canvas: c}
+	ent.Text = "stale-after-disconnect"
+	cache.SetTextTexture(ent, cache.NoTexture, c, func() { freed = true })
+
+	d.syncGLContext()
+
+	assert.False(t, c.initialized)
+	assert.False(t, freed, "syncGLContext must drop textures without invoking GL DeleteTexture")
+	_, ok := cache.GetTextTexture(ent)
+	assert.False(t, ok)
+}
+
+type lifecycleStubApp struct {
+	fyne.App
+	lc fyne.Lifecycle
+}
+
+func (a *lifecycleStubApp) Lifecycle() fyne.Lifecycle { return a.lc }

@@ -2,19 +2,26 @@
 
 #import <UIKit/UIKit.h>
 
-static NSMutableArray<UIAccessibilityElement*> *pendingElements = nil;
+static NSMutableArray<NSDictionary *> *pendingNodes = nil;
 
 static UIView* getContainerView(void) {
     UIWindow *window = nil;
-    NSArray<UIWindow*> *windows = [[UIApplication sharedApplication] windows];
-    for (UIWindow *w in windows) {
-        if (w.isKeyWindow) {
-            window = w;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (w.isKeyWindow) {
+                window = w;
+                break;
+            }
+            if (window == nil) {
+                window = w;
+            }
+        }
+        if (window != nil && window.isKeyWindow) {
             break;
         }
-    }
-    if (window == nil && windows.count > 0) {
-        window = windows[0];
     }
     if (window == nil) {
         return nil;
@@ -30,62 +37,81 @@ static UIView* getContainerView(void) {
 
 void clearAccessibilityNodesIOS(void) {
     @autoreleasepool {
-        pendingElements = [[NSMutableArray alloc] init];
+        [pendingNodes release];
+        pendingNodes = [[NSMutableArray alloc] init];
     }
 }
 
 void addAccessibilityNodeIOS(int role, const char *label,
     float x, float y, float width, float height) {
     @autoreleasepool {
-        UIView *container = getContainerView();
-        if (container == nil) {
+        if (pendingNodes == nil) {
             return;
         }
-
-        UIAccessibilityElement *elem = [[UIAccessibilityElement alloc]
-            initWithAccessibilityContainer:container];
-
-        elem.accessibilityLabel = label ? [NSString stringWithUTF8String:label] : @"";
-
-        // Map Fyne roles to UIAccessibilityTraits.
-        // role values: 1=button, 2=text, 3=link, 4=container
-        switch (role) {
-            case 1: // button
-                elem.accessibilityTraits = UIAccessibilityTraitButton;
-                break;
-            case 2: // text
-                elem.accessibilityTraits = UIAccessibilityTraitStaticText;
-                break;
-            case 3: // link
-                elem.accessibilityTraits = UIAccessibilityTraitLink;
-                break;
-            default:
-                elem.accessibilityTraits = UIAccessibilityTraitNone;
-                break;
-        }
-
-        // Convert from native pixel coordinates to point coordinates for the
-        // accessibility frame, which UIKit expects in screen coordinates.
-        CGFloat scale = [UIScreen mainScreen].nativeScale;
-        CGRect frame = CGRectMake(x / scale, y / scale, width / scale, height / scale);
-        elem.accessibilityFrame = UIAccessibilityConvertFrameToScreenCoordinates(frame, container);
-
-        [pendingElements addObject:elem];
+        NSString *text = label ? [NSString stringWithUTF8String:label] : @"";
+        [pendingNodes addObject:@{
+            @"role": @(role),
+            @"label": text ?: @"",
+            @"x": @(x),
+            @"y": @(y),
+            @"w": @(width),
+            @"h": @(height),
+        }];
     }
 }
 
 void commitAccessibilityNodesIOS(void) {
     @autoreleasepool {
-        UIView *container = getContainerView();
-        if (container == nil) {
-            return;
-        }
+        NSArray<NSDictionary *> *snapshot = [pendingNodes copy];
+        [pendingNodes release];
+        pendingNodes = nil;
 
-        container.accessibilityElements = [pendingElements copy];
-        UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIView *container = getContainerView();
+            if (container == nil) {
+                [snapshot release];
+                return;
+            }
+
+            CGFloat scale = container.contentScaleFactor;
+            if (scale <= 0) {
+                scale = 1.0;
+            }
+            NSMutableArray<UIAccessibilityElement *> *elements =
+                [NSMutableArray arrayWithCapacity:snapshot.count];
+            for (NSDictionary *n in snapshot) {
+                UIAccessibilityElement *elem = [[[UIAccessibilityElement alloc]
+                    initWithAccessibilityContainer:container] autorelease];
+                elem.accessibilityLabel = n[@"label"];
+                switch ([n[@"role"] intValue]) {
+                    case 1:
+                        elem.accessibilityTraits = UIAccessibilityTraitButton;
+                        break;
+                    case 2:
+                        elem.accessibilityTraits = UIAccessibilityTraitStaticText;
+                        break;
+                    case 3:
+                        elem.accessibilityTraits = UIAccessibilityTraitLink;
+                        break;
+                    default:
+                        elem.accessibilityTraits = UIAccessibilityTraitNone;
+                        break;
+                }
+                CGRect frame = CGRectMake(
+                    [n[@"x"] floatValue] / scale,
+                    [n[@"y"] floatValue] / scale,
+                    [n[@"w"] floatValue] / scale,
+                    [n[@"h"] floatValue] / scale);
+                elem.accessibilityFrame = UIAccessibilityConvertFrameToScreenCoordinates(frame, container);
+                [elements addObject:elem];
+            }
+            container.accessibilityElements = elements;
+            UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
+            [snapshot release];
+        });
     }
 }
 
 void setupAccessibilityIOS(void) {
-    // No-op: the container view is looked up dynamically each time.
+    // No-op: the container view is looked up dynamically on the main thread.
 }

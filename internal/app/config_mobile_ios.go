@@ -4,6 +4,7 @@ package app
 
 import (
 	"path/filepath"
+	"unsafe"
 )
 
 /*
@@ -15,5 +16,9 @@ import "C"
 
 func rootConfigDir() string {
 	root := C.documentsPath()
+	if root == nil {
+		return "fyne"
+	}
+	defer C.free(unsafe.Pointer(root))
 	return filepath.Join(C.GoString(root), "fyne")
 }

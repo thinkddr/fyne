@@ -47,6 +47,10 @@ func listURI(uri fyne.URI) ([]fyne.URI, error) {
 	defer C.free(unsafe.Pointer(uriStr))
 
 	str := C.iosList(uriStr)
+	if str == nil {
+		return nil, nil
+	}
+	defer C.free(unsafe.Pointer(str))
 	parts := strings.Split(C.GoString(str), "|")
 	var list []fyne.URI
 	for _, part := range parts {

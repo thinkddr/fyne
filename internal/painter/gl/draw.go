@@ -42,10 +42,15 @@ func (p *painter) drawBlur(b *canvas.Blur, pos fyne.Position, frame fyne.Size) {
 	if !p.blurSnapTexValid || p.blurSnapW != bw || p.blurSnapH != bh {
 		if p.blurSnapTexValid {
 			p.ctx.DeleteTexture(p.blurSnapTex)
+			p.blurSnapTexValid = false
 		}
 		// Use ImageScaleSmooth to enable bilinear filtering.
 		// It ensures smooth interpolation between samples even when the blur radius is massive.
-		p.blurSnapTex = p.newTexture(canvas.ImageScaleSmooth)
+		tex := p.newTexture(canvas.ImageScaleSmooth)
+		if !cache.IsValid(cache.TextureType(tex)) {
+			return
+		}
+		p.blurSnapTex = tex
 		p.ctx.TexImage2D(texture2D, 0, bw, bh, colorFormatRGBA, unsignedByte, nil)
 		p.blurSnapTexValid = true
 		p.blurSnapW = bw
@@ -73,7 +78,11 @@ func (p *painter) drawBlur(b *canvas.Blur, pos fyne.Position, frame fyne.Size) {
 	// Upload kernel as a 1D texture if radius changed.
 	if !p.blurKernelTexValid || p.blurKernelRadius != kernelRadius {
 		if !p.blurKernelTexValid {
-			p.blurKernelTex = p.ctx.CreateTexture()
+			tex := p.ctx.CreateTexture()
+			if !cache.IsValid(cache.TextureType(tex)) {
+				return
+			}
+			p.blurKernelTex = tex
 		}
 		p.ctx.ActiveTexture(texture1)
 		p.ctx.BindTexture(texture2D, p.blurKernelTex)

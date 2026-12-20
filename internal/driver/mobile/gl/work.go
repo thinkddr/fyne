@@ -69,25 +69,21 @@ type context struct {
 	// work is a queue of calls to execute.
 	work chan call
 
-	// retvalue is sent a return value when blocking calls complete.
-	// It is safe to use a global unbuffered channel here as calls
-	// cannot currently be made concurrently.
-	//
-	// TODO: the comment above about concurrent calls isn't actually true: package
-	// app calls package gl, but it has to do so in a separate goroutine, which
-	// means that its gl calls (which may be blocking) can race with other gl calls
-	// in the main program. We should make it safe to issue blocking gl calls
-	// concurrently, or get the gl calls out of package app, or both.
-	retvalue chan C.uintptr_t
-
 	cargs [workbufLen]C.struct_fnargs
 	parg  [workbufLen]*C.char
 
 	// Background drop mode (iOS): when true, queued and future GL calls are
 	// discarded immediately and any blocked enqueue is unblocked via dropCh.
-	dropMu  sync.Mutex
-	dropped atomic.Bool
-	dropCh  chan struct{}
+	// setDropMu serializes SetDropped transitions; execMu brackets C.process so
+	// SetDropped(true) never unblocks callers (and their deferred C.free) while
+	// C.process is still reading their arguments; dropEpoch lets DoWork discard
+	// any call that raced into ctx.work across a drop transition.
+	setDropMu sync.Mutex
+	execMu    sync.Mutex
+	dropMu    sync.Mutex
+	dropped   atomic.Bool
+	dropEpoch atomic.Uint64
+	dropCh    chan struct{}
 }
 
 func (ctx *context) WorkAvailable() <-chan struct{} { return ctx.workAvailable }
@@ -95,22 +91,41 @@ func (ctx *context) WorkAvailable() <-chan struct{} { return ctx.workAvailable }
 func (ctx *context) HasWork() bool { return !ctx.dropped.Load() && len(ctx.work) > 0 }
 
 func (ctx *context) SetDropped(drop bool) {
+	ctx.setDropMu.Lock()
+	defer ctx.setDropMu.Unlock()
+
 	ctx.dropMu.Lock()
 	prev := ctx.dropped.Swap(drop)
-	if drop && !prev {
-		close(ctx.dropCh)
-	} else if !drop && prev {
-		ctx.dropCh = make(chan struct{})
+	if drop == prev {
+		ctx.dropMu.Unlock()
+		return
 	}
-	ctx.dropMu.Unlock()
 	if drop {
-		for {
-			select {
-			case <-ctx.work:
-			default:
-				ctx.consumerIdle.Store(true)
-				return
-			}
+		ctx.dropEpoch.Add(1)
+		ch := ctx.dropCh
+		ctx.dropMu.Unlock()
+
+		// Wait for any in-flight C.process batch from the previous epoch to
+		// finish before closing ch, so callers blocked in enqueue (whose
+		// deferred C.free releases C strings) cannot free memory mid-call.
+		ctx.execMu.Lock()
+		ctx.execMu.Unlock()
+
+		ctx.drainWork()
+		close(ch)
+		return
+	}
+	ctx.dropCh = make(chan struct{})
+	ctx.dropMu.Unlock()
+}
+
+func (ctx *context) drainWork() {
+	for {
+		select {
+		case <-ctx.work:
+		default:
+			ctx.consumerIdle.Store(true)
+			return
 		}
 	}
 }
@@ -144,7 +159,6 @@ func NewContext() (Context, Worker) {
 	glctx := &context{
 		workAvailable: make(chan struct{}, 1),
 		work:          make(chan call, workQueueLen),
-		retvalue:      make(chan C.uintptr_t),
 		dropCh:        make(chan struct{}),
 	}
 	glctx.consumerIdle.Store(true)
@@ -167,7 +181,13 @@ func (ctx *context) enqueue(c call) uintptr {
 		return 0
 	}
 	dropCh := ctx.dropCh
+	epoch := ctx.dropEpoch.Load()
 	ctx.dropMu.Unlock()
+
+	c.epoch = epoch
+	if c.blocking {
+		c.ret = make(chan uintptr, 1)
+	}
 
 	select {
 	case ctx.work <- c:
@@ -178,8 +198,8 @@ func (ctx *context) enqueue(c call) uintptr {
 
 	if c.blocking {
 		select {
-		case ret := <-ctx.retvalue:
-			return uintptr(ret)
+		case ret := <-c.ret:
+			return ret
 		case <-dropCh:
 			return 0
 		}
@@ -196,50 +216,69 @@ func (ctx *context) DoWork() {
 		if ctx.dropped.Load() {
 			return
 		}
-		// Wait until at least one piece of work is ready.
-		// Accumulate work until a piece is marked as blocking.
-		select {
-		case w := <-ctx.work:
-			queue = append(queue, w)
-		default:
-			if ctx.drained() {
-				return
-			}
-			continue
-		}
-		blocking := queue[len(queue)-1].blocking
-	enqueue:
-		for len(queue) < cap(queue) && !blocking {
-			select {
-			case w := <-ctx.work:
-				queue = append(queue, w)
-				blocking = queue[len(queue)-1].blocking
-			default:
-				break enqueue
-			}
-		}
-
-		if ctx.dropped.Load() {
+		var ok bool
+		queue, ok = ctx.nextBatch(queue[:0])
+		if !ok {
 			return
 		}
-		// Process the queued GL functions.
-		for i, q := range queue {
-			ctx.cargs[i] = *(*C.struct_fnargs)(unsafe.Pointer(&q.args))
-			ctx.parg[i] = (*C.char)(q.parg)
-		}
-		ret := C.process(&ctx.cargs[0], ctx.parg[0], ctx.parg[1], ctx.parg[2], C.int(len(queue)))
+		ctx.execBatch(queue)
+	}
+}
 
-		// Cleanup and signal.
-		queue = queue[:0]
-		if blocking {
-			ctx.dropMu.Lock()
-			dropCh := ctx.dropCh
-			ctx.dropMu.Unlock()
-			select {
-			case ctx.retvalue <- ret:
-			case <-dropCh:
+func (ctx *context) nextBatch(queue []call) ([]call, bool) {
+	for len(queue) == 0 {
+		select {
+		case w := <-ctx.work:
+			if w.epoch != ctx.dropEpoch.Load() {
+				continue
+			}
+			queue = append(queue, w)
+		default:
+			if ctx.drained() || ctx.dropped.Load() {
+				return queue, false
 			}
 		}
+	}
+	batchEpoch := queue[0].epoch
+	for len(queue) < cap(queue) && !queue[len(queue)-1].blocking {
+		select {
+		case w := <-ctx.work:
+			curEpoch := ctx.dropEpoch.Load()
+			if w.epoch != curEpoch {
+				continue
+			}
+			if w.epoch != batchEpoch {
+				queue = append(queue[:0], w)
+				batchEpoch = w.epoch
+				continue
+			}
+			queue = append(queue, w)
+		default:
+			return queue, true
+		}
+	}
+	return queue, true
+}
+
+func (ctx *context) execBatch(queue []call) {
+	batchEpoch := queue[0].epoch
+	last := queue[len(queue)-1]
+
+	ctx.execMu.Lock()
+	if ctx.dropped.Load() || batchEpoch != ctx.dropEpoch.Load() {
+		ctx.execMu.Unlock()
+		return
+	}
+	for i, q := range queue {
+		ctx.cargs[i] = *(*C.struct_fnargs)(unsafe.Pointer(&q.args))
+		ctx.parg[i] = (*C.char)(q.parg)
+	}
+	ret := C.process(&ctx.cargs[0], ctx.parg[0], ctx.parg[1], ctx.parg[2], C.int(len(queue)))
+	clear(ctx.parg[:])
+	ctx.execMu.Unlock()
+
+	if last.blocking && last.ret != nil {
+		last.ret <- uintptr(ret)
 	}
 }
 

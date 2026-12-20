@@ -160,7 +160,12 @@ func (w *window) Close() {
 		d.windows = append(d.windows[:pos], d.windows[pos+1:]...)
 	}
 
-	cache.RangeTexturesFor(w.canvas, w.canvas.Painter().Free)
+	if w.canvas.initialized && w.canvas.Painter().IsInitialized() {
+		cache.RangeTexturesFor(w.canvas, w.canvas.Painter().Free)
+		cache.DeleteTextTexturesFor(w.canvas)
+	} else {
+		cache.DropTexturesFor(w.canvas)
+	}
 
 	w.canvas.WalkTrees(nil, func(node *common.RenderCacheNode, _ fyne.Position) {
 		if wid, ok := node.Obj().(fyne.Widget); ok {

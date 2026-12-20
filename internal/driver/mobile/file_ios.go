@@ -12,12 +12,13 @@ package mobile
 void iosDeletePath(const char* path);
 bool iosExistsPath(const char* path);
 void* iosParseUrl(const char* url);
+void iosReleaseObj(void* obj);
 bool iosCanReadURL(void* url);
-const void* iosReadFromURL(void* url, int* len);
+void* iosReadFromURL(void* url, int* len);
 
-const void* iosOpenFileWriter(void* url, bool truncate);
+void* iosOpenFileWriter(void* url, bool truncate);
 void iosCloseFileWriter(void* handle);
-const int iosWriteToFile(void* handle, const void* bytes, int len);
+int iosWriteToFile(void* handle, const void* bytes, int len);
 */
 import "C"
 
@@ -49,7 +50,12 @@ func (s *secureReadCloser) Read(p []byte) (int, error) {
 		if length < 0 {
 			return 0, errors.New("failed to read file content")
 		}
-		s.data = C.GoBytes(bytes, length)
+		if bytes != nil {
+			defer C.free(bytes)
+			s.data = C.GoBytes(bytes, length)
+		} else {
+			s.data = []byte{}
+		}
 	}
 
 	count := len(p)
@@ -60,22 +66,21 @@ func (s *secureReadCloser) Read(p []byte) (int, error) {
 		err = io.EOF
 	}
 
-	newOffset := s.offset + count
-
-	o := 0
-	for i := s.offset; i < newOffset; i++ {
-		p[o] = s.data[i]
-		o++
-	}
-	s.offset = newOffset
+	copy(p[:count], s.data[s.offset:s.offset+count])
+	s.offset += count
 	return count, err
 }
 
 func (s *secureReadCloser) Close() error {
-	if s.closer != nil {
-		s.closer()
+	if s.url != nil {
+		C.iosReleaseObj(s.url)
+		s.url = nil
 	}
-	s.url = nil
+	if s.closer != nil {
+		closer := s.closer
+		s.closer = nil
+		closer()
+	}
 	return nil
 }
 
@@ -90,18 +95,31 @@ type secureWriteCloser struct {
 var _ io.WriteCloser = (*secureWriteCloser)(nil)
 
 func (s *secureWriteCloser) Write(p []byte) (int, error) {
-	count := int(C.iosWriteToFile(s.handle, C.CBytes(p), C.int(len(p))))
+	if len(p) == 0 {
+		return 0, nil
+	}
+	buf := C.CBytes(p)
+	defer C.free(buf)
+
+	count := int(C.iosWriteToFile(s.handle, buf, C.int(len(p))))
+	if count < 0 {
+		return 0, errors.New("failed to write file content")
+	}
 	s.offset += count
 
 	return count, nil
 }
 
 func (s *secureWriteCloser) Close() error {
-	if s.closer != nil {
-		s.closer()
+	if s.handle != nil {
+		C.iosCloseFileWriter(s.handle)
+		s.handle = nil
 	}
-	C.iosCloseFileWriter(s.handle)
-	s.handle = nil
+	if s.closer != nil {
+		closer := s.closer
+		s.closer = nil
+		closer()
+	}
 	return nil
 }
 
@@ -138,7 +156,11 @@ func nativeFileOpen(f *fileOpen) (io.ReadCloser, error) {
 	defer C.free(unsafe.Pointer(cStr))
 
 	url := C.iosParseUrl(cStr)
+	if url == nil {
+		return nil, storage.ErrNotExists
+	}
 	if !bool(C.iosCanReadURL(url)) {
+		C.iosReleaseObj(url)
 		return nil, storage.ErrNotExists
 	}
 
@@ -155,6 +177,10 @@ func nativeFileSave(f *fileSave, truncate bool) (io.WriteCloser, error) {
 	defer C.free(unsafe.Pointer(cStr))
 
 	url := C.iosParseUrl(cStr)
+	if url == nil {
+		return nil, errors.New("failed to parse file URL: " + f.uri.String())
+	}
+	defer C.iosReleaseObj(url)
 
 	handle := C.iosOpenFileWriter(url, C.bool(truncate))
 	if handle == nil {

@@ -10,6 +10,8 @@ type call struct {
 	args     fnargs
 	parg     unsafe.Pointer
 	blocking bool
+	epoch    uint64
+	ret      chan uintptr
 }
 
 type fnargs struct {

@@ -68,6 +68,8 @@ type (
 
 var textureFilterToGL = [...]int32{gl.LINEAR, gl.NEAREST, gl.LINEAR}
 
+func resetCompiledPrograms() {}
+
 func (p *painter) Init() {
 	p.ctx = &esContext{}
 	err := gl.Init()

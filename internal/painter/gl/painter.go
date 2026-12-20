@@ -16,6 +16,11 @@ import (
 type Painter interface {
 	// Init tell a new painter to initialize, usually called after a context is available
 	Init()
+	// IsInitialized reports whether Init completed on a live GL context.
+	IsInitialized() bool
+	// ResetContext discards cached GL handles (programs, buffers, blur/clipped
+	// textures) after the underlying GL context has been destroyed or replaced.
+	ResetContext()
 	// Capture requests that the specified canvas be drawn to an in-memory image
 	Capture(fyne.Canvas) image.Image
 	// Clear tells our painter to prepare a fresh paint
@@ -76,7 +81,38 @@ type painter struct {
 // Declare conformity to Painter interface
 var _ Painter = (*painter)(nil)
 
+func (p *painter) IsInitialized() bool {
+	return p.ctx != nil && p.program.uniforms != nil
+}
+
+func (p *painter) ResetContext() {
+	p.ctx = nil
+	p.program = programState{}
+	p.blurProgram = programState{}
+	p.lineProgram = programState{}
+	p.rectangleProgram = programState{}
+	p.roundRectangleProgram = programState{}
+	p.polygonProgram = programState{}
+	p.arcProgram = programState{}
+	p.bezierCurveProgram = programState{}
+	p.arbitraryPolygonProgram = programState{}
+	p.ellipseProgram = programState{}
+	p.shaderPrograms = nil
+	p.blurSnapTex = noTexture
+	p.blurSnapTexValid = false
+	p.blurSnapW, p.blurSnapH = 0, 0
+	p.blurKernelTex = noTexture
+	p.blurKernelTexValid = false
+	p.blurKernelRadius = 0
+	p.clippedTextTextures = nil
+	p.maxTextureSize = 0
+	resetCompiledPrograms()
+}
+
 func (p *painter) Clear() {
+	if p.ctx == nil {
+		return
+	}
 	r, g, b, a := theme.Color(theme.ColorNameBackground).RGBA()
 	p.ctx.ClearColor(float32(r)/max16bit, float32(g)/max16bit, float32(b)/max16bit, float32(a)/max16bit)
 	p.ctx.Clear(bitColorBuffer | bitDepthBuffer)
@@ -126,6 +162,9 @@ func (p *painter) SetFrameBufferScale(scale float32) {
 }
 
 func (p *painter) SetOutputSize(_ int, height int) {
+	if p.ctx == nil {
+		return
+	}
 	p.fbHeight = height
 
 	// glViewport's origin is the bottom-left, so anchor the viewport to the top

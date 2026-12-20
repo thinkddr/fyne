@@ -407,3 +407,133 @@ func TestPublishUnblocksOnEnterBackground(t *testing.T) {
 		t.Fatal("setBackgrounded(false) did not restore the GL worker from drop mode")
 	}
 }
+
+func TestIOSExtendedCrashPreventionContracts(t *testing.T) {
+	m := string(iosGeometrySource(t, "darwin_ios.m"))
+	g := string(iosGeometrySource(t, "darwin_ios.go"))
+
+	// GLKViewController's own 30 FPS display link must stay permanently disabled.
+	vdl := sourceSection(t, m, "- (void)viewDidLoad", "- (void)pauseRendering")
+	for _, required := range []string{
+		"self.paused = YES;",
+		"self.resumeOnDidBecomeActive = NO;",
+		"self.pauseOnWillResignActive = YES;",
+		"self.preferredFramesPerSecond = 0;",
+		"GLKViewDrawableDepthFormatNone",
+		"NSRunLoopCommonModes",
+		"[[[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2] autorelease]",
+		"[[[GoInputView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)] autorelease]",
+	} {
+		if !strings.Contains(vdl, required) {
+			t.Errorf("viewDidLoad is missing %q", required)
+		}
+	}
+
+	// pauseRendering must be idempotent so already-backgrounded calls never run glFinish.
+	pauseFn := sourceSection(t, m, "- (void)pauseRendering {", "- (void)resumeRendering {")
+	if w, e := strings.Index(pauseFn, "BOOL wasBackgrounded = isBackgrounded();"), strings.Index(pauseFn, "enterBackground();"); w < 0 || e < 0 || w > e {
+		t.Error("pauseRendering must check isBackgrounded() before enterBackground()")
+	}
+	if !strings.Contains(pauseFn, "if (!wasBackgrounded && self.context != nil)") || !strings.Contains(pauseFn, "self.paused = YES;") {
+		t.Error("pauseRendering must guard glFinish with !wasBackgrounded and keep GLKViewController paused")
+	}
+
+	// Scene disconnect and reconnect must tear down the previous controller and reset Go GL state.
+	for _, required := range []string{
+		"- (void)sceneDidDisconnect:(UIScene *)scene",
+		"- (void)teardown",
+		"resetGLContext();",
+		"cancelAllTouches();",
+		"drainGLWork();",
+		"toClose = [url retain];",
+		"[url release];",
+		"if (UTI != nil)",
+	} {
+		if !strings.Contains(m, required) {
+			t.Errorf("darwin_ios.m is missing %q", required)
+		}
+	}
+
+	if strings.Contains(g, `panic("out of touchIDs")`) {
+		t.Error("darwin_ios.go must not panic when touchIDs fills up")
+	}
+	for _, required := range []string{
+		"//export cancelAllTouches",
+		"//export resetGLContext",
+		"//export drainGLWork",
+		"func CancelPaint()",
+	} {
+		if !strings.Contains(g, required) {
+			t.Errorf("darwin_ios.go is missing %q", required)
+		}
+	}
+
+	// Verify auxiliary iOS Objective-C bridges wrap entry points in @autoreleasepool
+	// and free native allocations.
+	for _, rel := range []string{
+		"../mobileinit/mobileinit_ios.m",
+		"../clipboard_ios.m",
+		"../file_ios.m",
+		"../folder_ios.m",
+		"../accessibility_ios.m",
+		"../../../../app/app_mobile_ios.m",
+		"../../../../internal/app/config_mobile_ios.m",
+	} {
+		src := string(iosGeometrySource(t, rel))
+		if !strings.Contains(src, "@autoreleasepool") {
+			t.Errorf("%s is missing @autoreleasepool", rel)
+		}
+	}
+	fileGo := string(iosGeometrySource(t, "../file_ios.go"))
+	if !strings.Contains(fileGo, "defer C.free(buf)") {
+		t.Error("file_ios.go must free C.CBytes buffer on every Write")
+	}
+}
+
+func TestTouchTrackerNeverPanicsAndCancelsAll(t *testing.T) {
+	var tr touchTracker
+
+	// Fill all 11 slots and attempt a 12th simultaneous touch: must never panic.
+	for i := uintptr(1); i <= 11; i++ {
+		seq, ok := tr.assign(i*16, 0) // touch.TypeBegin == 0
+		if !ok {
+			t.Fatalf("slot %d failed to allocate", i)
+		}
+		if int(seq) != int(i-1) {
+			t.Fatalf("got seq %d, want %d", seq, i-1)
+		}
+	}
+	if _, ok := tr.assign(999, 0); ok {
+		t.Fatal("12th touch unexpectedly allocated a slot")
+	}
+
+	// End one finger and ensure its slot can be reused while others remain intact.
+	if seq, ok := tr.assign(3*16, 2); !ok || seq != 2 { // touch.TypeEnd == 2
+		t.Fatalf("ending finger 3 got (%d, %v), want (2, true)", seq, ok)
+	}
+	if seq, ok := tr.assign(777, 0); !ok || seq != 2 {
+		t.Fatalf("reusing freed slot got (%d, %v), want (2, true)", seq, ok)
+	}
+
+	// Background / resignActive cancels all 11 active touches and clears every slot.
+	cancelled := tr.cancelAll()
+	if len(cancelled) != 11 {
+		t.Fatalf("cancelAll returned %d touches, want 11", len(cancelled))
+	}
+	if seq, ok := tr.assign(1024, 0); !ok || seq != 0 {
+		t.Fatalf("allocating after cancelAll got (%d, %v), want (0, true)", seq, ok)
+	}
+}
+
+func TestMemoryWarningHandlerRuns(t *testing.T) {
+	var called atomic.Bool
+	a := &app{}
+	a.memWarnMu.Lock()
+	a.onMemoryWarning = func() { called.Store(true) }
+	a.memWarnMu.Unlock()
+
+	a.notifyMemoryWarning()
+	if !called.Load() {
+		t.Fatal("notifyMemoryWarning did not invoke registered handler")
+	}
+}
