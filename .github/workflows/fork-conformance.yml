@@ -60,21 +60,29 @@ jobs:
           path: '**/testdata/failed'
           if-no-files-found: ignore
   ios-driver:
+    # The check names stay those of the sdk and target alone.
+    name: ios-driver (${{ matrix.sdk }}, ${{ matrix.target }})
     runs-on: xcode-27
     # A passing simulator run takes 16-25 min for its two devices, so 30 left no
     # margin and a slow runner was cancelled without a log. run.sh ends itself
     # after 35 min and prints why, well inside this limit.
     timeout-minutes: 60
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/${{ matrix.xcode }}.app/Contents/Developer
     strategy:
       fail-fast: false
       matrix:
         include:
           - sdk: iphoneos
             target: arm64-apple-ios15.0
+            xcode: Xcode_27.0
+          # On runner image xcode-27-arm64 20261216 (which added Xcode 27.3) the probe
+          # stopped finishing on Xcode 27.0's iOS 27.0 simulator, the last green commit
+          # included: next to it the UI test build took 20 min instead of one, and
+          # the runner then stopped answering. It runs on Xcode 27.2's simulator.
           - sdk: iphonesimulator
             target: arm64-apple-ios15.0-simulator
+            xcode: Xcode_27.2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
