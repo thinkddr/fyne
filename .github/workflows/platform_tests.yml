@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go-version: ["1.26.x", "stable"]
+        go-version: ["stable"]
         os: [ubuntu-latest, macos-latest, windows-latest]
         include:
           - os: ubuntu-latest
@@ -48,16 +48,8 @@ jobs:
         run: echo "LANG=en_US.UTF-8" >> $GITHUB_ENV
         if: ${{ runner.os == 'Linux' }}
 
-      # Recent macOS (Tahoe/26) requires an LC_UUID load command, which Go's
-      # internal linker does not emit on older Go versions. Force external
-      # linking so the test binaries get an LC_UUID and don't abort trap with
-      # "missing LC_UUID load command". See golang/go#69987 and #78012.
-      - name: Set macOS linker flag (LC_UUID workaround)
-        run: echo "TESTLDFLAGS=-ldflags=-linkmode=external" >> $GITHUB_ENV
-        if: ${{ runner.os == 'macOS' && matrix.go-version == '1.26.x' }}
-
       - name: Tests
-        run: ${{ matrix.runner }} go test -race -tags "${{ matrix.tags }}" ${{ matrix.cover }} ${{ env.TESTLDFLAGS }} ./...
+        run: ${{ matrix.runner }} go test -race -tags "${{ matrix.tags }}" ${{ matrix.cover }} ./...
 
       - name: Wayland Tests
         run: go test -race -tags no_glfw,ci,wayland ./...

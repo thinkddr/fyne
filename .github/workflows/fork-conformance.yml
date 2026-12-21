@@ -24,7 +24,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           cache: false
       - name: Install desktop test dependencies
         run: |
@@ -60,25 +60,36 @@ jobs:
           path: '**/testdata/failed'
           if-no-files-found: ignore
   ios-driver:
+    # The check names stay those of the sdk and target alone.
+    name: ios-driver (${{ matrix.sdk }}, ${{ matrix.target }})
     runs-on: xcode-27
-    timeout-minutes: 30
+    # A passing simulator run takes 16-25 min for its two devices, so 30 left no
+    # margin and a slow runner was cancelled without a log. run.sh ends itself
+    # after 35 min and prints why, well inside this limit.
+    timeout-minutes: 60
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/${{ matrix.xcode }}.app/Contents/Developer
     strategy:
       fail-fast: false
       matrix:
         include:
           - sdk: iphoneos
             target: arm64-apple-ios15.0
+            xcode: Xcode_27.0
+          # On runner image xcode-27-arm64 20261216 (which added Xcode 27.3) the probe
+          # stopped finishing on Xcode 27.0's iOS 27.0 simulator, the last green commit
+          # included: next to it the UI test build took 20 min instead of one, and
+          # the runner then stopped answering. It runs on Xcode 27.2's simulator.
           - sdk: iphonesimulator
             target: arm64-apple-ios15.0-simulator
+            xcode: Xcode_27.2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           cache: false
       - name: Verify native view and keyboard calculations
         run: |
@@ -115,9 +126,50 @@ jobs:
             go build -o "$RUNNER_TEMP/fyne-ios-${TASK_IOS_SDK}" "$task_main"
       - name: Exercise UIKit rotation, reduced viewports, rendering and real taps
         if: matrix.sdk == 'iphonesimulator'
+        # A step that times out fails and the job goes on, so its log and the
+        # diagnosis below survive; a job cancelled at its own timeout keeps none.
+        timeout-minutes: 45
+        shell: bash
         env:
           TASK_GEOMETRY_BINARY: ${{ runner.temp }}/fyne-ios-iphonesimulator
-        run: bash .github/ios-geometry/run.sh
+        # Also written to a file kept below: a runner that stalls after this step is
+        # cancelled at the job's timeout, and GitHub then loses the job's whole log.
+        run: bash .github/ios-geometry/run.sh 2>&1 | tee "$RUNNER_TEMP/geometry-probe.log"
+      - name: Keep the UIKit probe's log
+        if: always() && matrix.sdk == 'iphonesimulator'
+        timeout-minutes: 5
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: uikit-probe-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/geometry-probe.log
+            ${{ runner.temp }}/geometry-*.stdout
+            ${{ runner.temp }}/geometry-*.stderr
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Say where the UIKit probe stopped
+        if: failure() && matrix.sdk == 'iphonesimulator'
+        timeout-minutes: 8
+        run: |
+          set +e
+          # Every call is bounded: a struggling simulator service can stall any of them.
+          perl -e 'alarm shift @ARGV; exec @ARGV' 60 xcrun simctl list devices booted
+          for f in "$RUNNER_TEMP"/geometry-*.stdout "$RUNNER_TEMP"/geometry-*.stderr; do
+            [ -f "$f" ] && { echo "::group::$f"; tail -n 200 "$f"; echo "::endgroup::"; }
+          done
+          for simulator in $(perl -e 'alarm shift @ARGV; exec @ARGV' 60 xcrun simctl list devices booted -j | python3 -c 'import json,sys; [print(d["udid"]) for r in json.load(sys.stdin)["devices"].values() for d in r]'); do
+            echo "::group::Simulator log $simulator (last 20 min)"
+            perl -e 'alarm shift @ARGV; exec @ARGV' 90 xcrun simctl spawn "$simulator" log show --style compact --last 20m \
+              --predicate 'process == "Geometry" OR process CONTAINS "GeometryUITests" OR eventMessage CONTAINS "io.fyne.geometry"' | tail -n 400
+            echo "::endgroup::"
+          done
+          for r in $(ls -t "$HOME"/Library/Logs/DiagnosticReports/Geometry* 2>/dev/null | head -n 2); do
+            echo "::group::$r"; head -c 20000 "$r"; echo; echo "::endgroup::"
+          done
+          for b in "$RUNNER_TEMP"/geometry-ui-*.xcresult; do
+            [ -d "$b" ] && { echo "::group::$b"; perl -e 'alarm shift @ARGV; exec @ARGV' 120 xcrun xcresulttool get test-results summary --path "$b"; echo "::endgroup::"; }
+          done
+          exit 0
   public-install:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
@@ -128,7 +180,7 @@ jobs:
     steps:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           cache: false
       - name: Build against the published module and canonical imports
         run: |
