@@ -6,6 +6,7 @@ package gl
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"debug/pe"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 )
 
 var debug = log.New(io.Discard, "gl: ", log.LstdFlags)
@@ -69,14 +71,14 @@ func downloadDLLs() (path string, err error) {
 	}
 
 	writeDLLs := func(path string) error {
-		if err = os.WriteFile(filepath.Join(path, "libglesv2.dll"), bytesGLESv2, 0o755); err != nil {
-			return fmt.Errorf("gl: cannot install ANGLE: %v", err)
-		}
-		if err = os.WriteFile(filepath.Join(path, "libegl.dll"), bytesEGL, 0o755); err != nil {
-			return fmt.Errorf("gl: cannot install ANGLE: %v", err)
-		}
-		if err = os.WriteFile(filepath.Join(path, "d3dcompiler_47.dll"), bytesD3DCompiler, 0o755); err != nil {
-			return fmt.Errorf("gl: cannot install ANGLE: %v", err)
+		for name, data := range map[string][]byte{
+			"libglesv2.dll":      bytesGLESv2,
+			"libegl.dll":         bytesEGL,
+			"d3dcompiler_47.dll": bytesD3DCompiler,
+		} {
+			if err := installDLL(filepath.Join(path, name), data); err != nil {
+				return fmt.Errorf("gl: cannot install ANGLE: %w", err)
+			}
 		}
 		return nil
 	}
@@ -111,6 +113,41 @@ func downloadDLLs() (path string, err error) {
 		return "", fmt.Errorf("gl: unable to install ANGLE DLLs: %v", err)
 	}
 	return tmp, nil
+}
+
+// installDLL puts data at path in one step. Several processes may install the same
+// files at once, so none of them may ever see a partly written DLL.
+func installDLL(path string, data []byte) error {
+	installed := func() bool {
+		current, err := os.ReadFile(path)
+		return err == nil && bytes.Equal(current, data)
+	}
+	if installed() {
+		return nil
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(data)
+	if errClose := tmp.Close(); err == nil {
+		err = errClose
+	}
+	if err != nil {
+		return err
+	}
+
+	// Windows refuses to replace a DLL that another process has loaded, which is fine
+	// if it has the same contents, or that is being replaced right now, which passes.
+	for range 20 {
+		if err = os.Rename(tmp.Name(), path); err == nil || installed() {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return err
 }
 
 func appdataPath() string {
