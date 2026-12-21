@@ -7,12 +7,23 @@
 #include <limits.h>
 #include <math.h>
 
-// GLKView allocates its drawable from view points, not UIScreen.nativeBounds.
+// A length in view points as the nearest whole number of pixels (safe-area and
+// keyboard insets).
 static inline int ios_view_pixels(double extent, double scale) {
 	if (!isfinite(extent) || !isfinite(scale) || extent <= 0 || scale <= 0 || extent * scale > INT_MAX) {
 		return 0;
 	}
 	return (int)lround(extent * scale);
+}
+
+// The size of the drawable GLKView allocates for a view extent: from view points, not
+// UIScreen.nativeBounds, and with any fractional pixel dropped, as GLKView does (a
+// 573.6 pt view at 3x draws into 1720 px, not 1721). The canvas must be exactly this.
+static inline int ios_drawable_pixels(double extent, double scale) {
+	if (!isfinite(extent) || !isfinite(scale) || extent <= 0 || scale <= 0 || extent * scale > INT_MAX) {
+		return 0;
+	}
+	return (int)(extent * scale);
 }
 
 // The keyboard rectangle is already in view coordinates. Floating/undocked

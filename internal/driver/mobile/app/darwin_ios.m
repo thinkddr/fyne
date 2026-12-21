@@ -526,8 +526,8 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 	}
 	CGRect bounds = self.view.bounds;
 	CGFloat scale = self.view.contentScaleFactor;
-	int width = ios_view_pixels(bounds.size.width, scale);
-	int height = ios_view_pixels(bounds.size.height, scale);
+	int width = ios_drawable_pixels(bounds.size.width, scale);
+	int height = ios_drawable_pixels(bounds.size.height, scale);
 	if (width == 0 || height == 0) {
 		return;
 	}
