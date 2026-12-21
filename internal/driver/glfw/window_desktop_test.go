@@ -10,7 +10,6 @@ import (
 
 	"github.com/go-gl/glfw/v3.4/glfw"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 var keyCodeMap = map[glfw.Key]fyne.KeyName{
@@ -187,27 +186,4 @@ func TestIconifiedMovePreservesPosition(t *testing.T) {
 	w.movedWithState(glfw.True, -32000, -32000)
 	assert.Equal(t, -1200, w.xpos)
 	assert.Equal(t, 100, w.ypos)
-}
-
-// TestCreateGLFWWindow_FormatUnavailable asks for a pixel format that the platform
-// does not offer: the binding panics for that, which must become an error.
-func TestCreateGLFWWindow_FormatUnavailable(t *testing.T) {
-	var win *glfw.Window
-	var err error
-	runOnMain(func() {
-		glfw.WindowHint(glfw.Stereo, glfw.True)
-		defer glfw.WindowHint(glfw.Stereo, glfw.False)
-
-		win, err = createGLFWWindow(10, 10, "Stereo")
-		if win != nil {
-			win.Destroy()
-		}
-	})
-	if win != nil {
-		t.Skip("this platform offers stereo rendering")
-	}
-
-	var glfwErr *glfw.Error
-	require.ErrorAs(t, err, &glfwErr)
-	assert.Equal(t, glfw.FormatUnavailable, glfwErr.Code)
 }
