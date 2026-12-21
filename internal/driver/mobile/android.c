@@ -307,19 +307,24 @@ void writeStream(uintptr_t jni_env, uintptr_t ctx, void* stream, jbyte* buf, int
 	free(buf);
 }
 
-void closeStream(uintptr_t jni_env, uintptr_t ctx, void* stream) {
+// closeStream reports whether the stream closed cleanly: closing an output stream
+// writes what is buffered, and a provider can fail to save the file then.
+bool closeStream(uintptr_t jni_env, uintptr_t ctx, void* stream) {
 	if (stream == NULL) {
-		return;
+		return true;
 	}
 	JNIEnv *env = (JNIEnv*)jni_env;
 	jclass streamClass = (*env)->GetObjectClass(env, stream);
 	jmethodID close = find_method(env, streamClass, "close", "()V");
+	bool closed = false;
 	if (close != NULL) {
 		// An IOException stays pending for RunOnJVM to report: DeleteGlobalRef is safe with it.
 		(*env)->CallVoidMethod(env, stream, close);
+		closed = !(*env)->ExceptionCheck(env);
 	}
 
 	(*env)->DeleteGlobalRef(env, stream);
+	return closed;
 }
 
 bool hasPrefix(char* string, char* prefix) {
@@ -604,17 +609,23 @@ bool existsURI(uintptr_t jni_env, uintptr_t ctx, char* uriCstr) {
 	return false;
 }
 
+// list_error is an error for the caller of listURI, malloc'd like a listing so that
+// either can be freed.
+static char* list_error(const char *msg) {
+	return strdup(msg);
+}
+
 char* listContentURI(uintptr_t jni_env, uintptr_t ctx, char* uriCstr) {
 	JNIEnv *env = (JNIEnv*)jni_env;
 	jobject resolver = getContentResolver(jni_env, ctx);
 	jobject uri = parseURI(jni_env, ctx, uriCstr);
 	if (resolver == NULL || uri == NULL) {
-		return "ERROR: Cannot parse URI";
+		return list_error("ERROR: Cannot parse URI");
 	}
 
 	jclass contractClass = find_class(env, "android/provider/DocumentsContract");
 	if (contractClass == NULL) { // API 19
-		return "ERROR: Cannot list content for URI";
+		return list_error("ERROR: Cannot list content for URI");
 	}
 
 	bool tree = isTreeURI(env, contractClass, uri);
@@ -625,20 +636,20 @@ char* listContentURI(uintptr_t jni_env, uintptr_t ctx, char* uriCstr) {
 	}
 	jmethodID getDoc = find_static_method(env, contractClass, methodName, "(Landroid/net/Uri;)Ljava/lang/String;");
 	if (getDoc == NULL) { // API 21
-		return "ERROR: Cannot list content for URI";
+		return list_error("ERROR: Cannot list content for URI");
 	}
 	jstring docID = (jobject)(*env)->CallStaticObjectMethod(env, contractClass, getDoc, uri);
 	if (clear_exception(env) || docID == NULL) { // IllegalArgumentException for a URI of another provider
-		return "ERROR: Cannot list content for URI";
+		return list_error("ERROR: Cannot list content for URI");
 	}
 
 	jmethodID getChild = find_static_method(env, contractClass, "buildChildDocumentsUriUsingTree", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/net/Uri;");
 	if (getChild == NULL) {
-		return "ERROR: Cannot list content for URI";
+		return list_error("ERROR: Cannot list content for URI");
 	}
 	jobject childrenUri = (jobject)(*env)->CallStaticObjectMethod(env, contractClass, getChild, uri, docID);
 	if (clear_exception(env) || childrenUri == NULL) {
-		return "ERROR: Cannot list content for URI";
+		return list_error("ERROR: Cannot list content for URI");
 	}
 
 	jclass stringClass = find_class(env, "java/lang/String");
@@ -646,13 +657,13 @@ char* listContentURI(uintptr_t jni_env, uintptr_t ctx, char* uriCstr) {
 	jobjectArray project = column == NULL ? NULL : (*env)->NewObjectArray(env, 1, stringClass, column);
 	if (project == NULL) {
 		clear_exception(env);
-		return "ERROR: Cannot list content for URI";
+		return list_error("ERROR: Cannot list content for URI");
 	}
 
 	jclass resolverClass = (*env)->GetObjectClass(env, resolver);
 	jmethodID query = find_method(env, resolverClass, "query", "(Landroid/net/Uri;[Ljava/lang/String;Landroid/os/Bundle;Landroid/os/CancellationSignal;)Landroid/database/Cursor;");
 	if (query == NULL) { // API 26
-		return "ERROR: Cannot list content for URI";
+		return list_error("ERROR: Cannot list content for URI");
 	}
 
 	jobject cursor = (jobject)(*env)->CallObjectMethod(env, resolver, query, childrenUri, project, NULL, NULL);
@@ -660,10 +671,10 @@ char* listContentURI(uintptr_t jni_env, uintptr_t ctx, char* uriCstr) {
 		(*env)->ExceptionDescribe(env);
 		(*env)->ExceptionClear(env);
 		LOG_FATAL("cannot list content of uri: %s", uriCstr);
-		return "ERROR: Cannot list content for URI";
+		return list_error("ERROR: Cannot list content for URI");
 	}
 	if (cursor == NULL) {
-		return "ERROR: Cannot list content for URI (NULL cursor)";
+		return list_error("ERROR: Cannot list content for URI (NULL cursor)");
 	}
 	jclass cursorClass = (*env)->GetObjectClass(env, cursor);
 	jmethodID next = find_method(env, cursorClass, "moveToNext", "()Z");
@@ -673,7 +684,7 @@ char* listContentURI(uintptr_t jni_env, uintptr_t ctx, char* uriCstr) {
 	jclass uriClass = find_class(env, "android/net/Uri");
 	jmethodID toString = find_method(env, uriClass, "toString", "()Ljava/lang/String;");
 	if (next == NULL || get == NULL || closeCursor == NULL || getChildURI == NULL || toString == NULL) {
-		return "ERROR: Cannot list content for URI";
+		return list_error("ERROR: Cannot list content for URI");
 	}
 
 	char *ret = NULL;
@@ -769,6 +780,7 @@ char* listFileURI(char* uriCstr) {
 			strcat(ret, dp->d_name);
 			strcat(ret, "|");
 		}
+		closedir(dfd); // each listing would leak a file descriptor
 		if (ret != NULL) {
 			ret[len-1] = '\0';
 		}
@@ -779,6 +791,8 @@ char* listFileURI(char* uriCstr) {
 	return ret;
 }
 
+// listURI is the URIs in a folder separated by '|', NULL for none, or an error that
+// starts with "ERROR: ". Both are malloc'd for the caller to free.
 char* listURI(uintptr_t jni_env, uintptr_t ctx, char* uriCstr) {
 	if (hasPrefix(uriCstr, "file://")) {
 		return listFileURI(uriCstr);
@@ -786,27 +800,5 @@ char* listURI(uintptr_t jni_env, uintptr_t ctx, char* uriCstr) {
 		return listContentURI(jni_env, ctx, uriCstr);
 	}
 	LOG_FATAL("Unrecognized scheme: %s", uriCstr);
-	return "ERROR: Unrecognized scheme";
-}
-
-void keepScreenOn(uintptr_t jni_env, uintptr_t ctx, bool disabled) {
-	JNIEnv *env = (JNIEnv*)jni_env;
-	jclass activityClass = find_class(env, "android/app/Activity");
-	jmethodID getWindow = find_method(env, activityClass, "getWindow", "()Landroid/view/Window;");
-
-	jobject win = (*env)->CallObjectMethod(env, (jobject)ctx, getWindow);
-	jclass windowClass = find_class(env, "android/view/Window");
-
-	jmethodID action = NULL;
-	if (disabled) {
-	    action = find_method(env, windowClass, "addFlags", "(I)V");
-	} else {
-	    action = find_method(env, windowClass, "clearFlags", "(I)V");
-	}
-
-    jclass paramsClass = find_class(env, "android/view/WindowManager$LayoutParams" );
-    jfieldID screenFlagField = (*env)->GetStaticFieldID(env, paramsClass, "FLAG_KEEP_SCREEN_ON", "I" );
-    int screenFlag = (*env)->GetStaticIntField(env, paramsClass, screenFlagField);
-
-   	(*env)->CallVoidMethod(env, win, action, screenFlag);
+	return list_error("ERROR: Unrecognized scheme");
 }

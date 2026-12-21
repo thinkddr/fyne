@@ -14,12 +14,13 @@ void* openStream(uintptr_t jni_env, uintptr_t ctx, char* uriCstr);
 char* readStream(uintptr_t jni_env, uintptr_t ctx, void* stream, int len, int* total);
 void* saveStream(uintptr_t jni_env, uintptr_t ctx, char* uriCstr, bool truncate);
 void writeStream(uintptr_t jni_env, uintptr_t ctx, void* stream, char* data, int len);
-void closeStream(uintptr_t jni_env, uintptr_t ctx, void* stream);
+bool closeStream(uintptr_t jni_env, uintptr_t ctx, void* stream);
 */
 import "C"
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"sync"
@@ -46,6 +47,10 @@ var errStreamClosed = errors.New("stream is closed")
 // errStreamRead is returned when the content provider fails to read, as when a cloud
 // provider loses its connection
 var errStreamRead = errors.New("cannot read from stream")
+
+// errStreamClose is returned when the content provider fails to close a stream, as when
+// it cannot save what was written: the file may be incomplete
+var errStreamClose = errors.New("cannot close stream")
 
 func (s *javaStream) Read(p []byte) (int, error) {
 	s.mu.Lock()
@@ -93,11 +98,17 @@ func (s *javaStream) Close() error {
 	s.stream = nil
 	s.mu.Unlock()
 
-	app.RunOnJVM(func(_, env, ctx uintptr) error {
-		C.closeStream(C.uintptr_t(env), C.uintptr_t(ctx), stream)
+	closed := false
+	err := app.RunOnJVM(func(_, env, ctx uintptr) error {
+		closed = bool(C.closeStream(C.uintptr_t(env), C.uintptr_t(ctx), stream))
 		return nil
 	})
-
+	if err != nil { // the Java exception close threw, or no JVM to run it
+		return fmt.Errorf("%w: %v", errStreamClose, err)
+	}
+	if !closed {
+		return errStreamClose
+	}
 	return nil
 }
 

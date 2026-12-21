@@ -58,10 +58,16 @@ func listURI(uri fyne.URI) ([]fyne.URI, error) {
 	defer C.free(unsafe.Pointer(uriStr))
 
 	var str *C.char
-	app.RunOnJVM(func(_, env, ctx uintptr) error {
+	err := app.RunOnJVM(func(_, env, ctx uintptr) error {
 		str = C.listURI(C.uintptr_t(env), C.uintptr_t(ctx), uriStr)
 		return nil
 	})
+	if str != nil {
+		defer C.free(unsafe.Pointer(str)) // a listing or an error, malloc'd either way
+	}
+	if err != nil {
+		return nil, err
+	}
 
 	result := C.GoString(str)
 	if strings.HasPrefix(result, "ERROR: ") {

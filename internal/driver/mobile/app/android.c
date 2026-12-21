@@ -5,9 +5,11 @@
 //go:build android
 
 #include <android/log.h>
+#include <android/window.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -97,6 +99,42 @@ void onStart(ANativeActivity *activity) {}
 void onPause(ANativeActivity *activity) {}
 void onStop(ANativeActivity *activity) {}
 
+// The activity whose window setKeepScreenOn changes. It is cleared in onDestroy as
+// the activity is freed after it, while setKeepScreenOn runs on any thread.
+static pthread_mutex_t activity_lock = PTHREAD_MUTEX_INITIALIZER;
+static ANativeActivity *current_activity = NULL;
+static bool keep_screen_on = false;
+
+static void set_keep_screen_on(ANativeActivity *activity, bool on) {
+	if (on) {
+		ANativeActivity_setWindowFlags(activity, AWINDOW_FLAG_KEEP_SCREEN_ON, 0);
+	} else {
+		ANativeActivity_setWindowFlags(activity, 0, AWINDOW_FLAG_KEEP_SCREEN_ON);
+	}
+}
+
+// setKeepScreenOn adds or clears FLAG_KEEP_SCREEN_ON on the window of the current
+// activity and of those created later. Window flags may only change on the UI thread
+// (CalledFromWrongThreadException otherwise): ANativeActivity_setWindowFlags can be
+// called from any thread and hands the change to it.
+void setKeepScreenOn(bool on) {
+	pthread_mutex_lock(&activity_lock);
+	keep_screen_on = on;
+	if (current_activity != NULL) {
+		set_keep_screen_on(current_activity, on);
+	}
+	pthread_mutex_unlock(&activity_lock);
+}
+
+static void onDestroyActivity(ANativeActivity *activity) {
+	pthread_mutex_lock(&activity_lock);
+	if (current_activity == activity) {
+		current_activity = NULL;
+	}
+	pthread_mutex_unlock(&activity_lock);
+	onDestroy(activity);
+}
+
 // Entry point from our subclassed NativeActivity.
 //
 // By here, the Go runtime has been initialized (as we are running in
@@ -169,7 +207,7 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void* savedState, size_
 	activity->callbacks->onSaveInstanceState = onSaveInstanceState;
 	activity->callbacks->onPause = onPause;
 	activity->callbacks->onStop = onStop;
-	activity->callbacks->onDestroy = onDestroy;
+	activity->callbacks->onDestroy = onDestroyActivity;
 	activity->callbacks->onWindowFocusChanged = onWindowFocusChanged;
 	activity->callbacks->onNativeWindowCreated = onNativeWindowCreated;
 	activity->callbacks->onNativeWindowRedrawNeeded = onNativeWindowRedrawNeeded;
@@ -178,6 +216,13 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void* savedState, size_
 	activity->callbacks->onInputQueueDestroyed = onInputQueueDestroyed;
 	activity->callbacks->onConfigurationChanged = onConfigurationChanged;
 	activity->callbacks->onLowMemory = onLowMemory;
+
+	pthread_mutex_lock(&activity_lock);
+	current_activity = activity;
+	if (keep_screen_on) { // a new activity has a new window
+		set_keep_screen_on(activity, true);
+	}
+	pthread_mutex_unlock(&activity_lock);
 
 	onCreate(activity);
 }
@@ -256,6 +301,23 @@ char* destroyEGLSurface() {
 		return "EGL destroy surface failed";
 	}
 	return NULL;
+}
+
+// destroyEGLContext lets the context go with the surface after EGL_CONTEXT_LOST: a
+// power management event took every GL object, and EGL requires the lost context be
+// destroyed. The next createEGLSurface makes a new one.
+void destroyEGLContext() {
+	if (display != NULL) {
+		eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+		if (surface != NULL) {
+			eglDestroySurface(display, surface);
+		}
+		if (context != NULL) {
+			eglDestroyContext(display, context);
+		}
+	}
+	surface = NULL;
+	context = NULL;
 }
 
 void finish(JNIEnv* env, jobject ctx) {

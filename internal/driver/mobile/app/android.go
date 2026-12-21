@@ -41,6 +41,7 @@ extern EGLSurface surface;
 
 char* createEGLSurface(ANativeWindow* window);
 char* destroyEGLSurface();
+void destroyEGLContext();
 int32_t getKeyRune(JNIEnv* env, AInputEvent* e);
 
 void showKeyboard(JNIEnv* env, int keyboardType);
@@ -48,6 +49,7 @@ void hideKeyboard(JNIEnv* env);
 int showFileOpen(JNIEnv* env, char* mimes, int multiple);
 int showFileSave(JNIEnv* env, char* mimes, char* filename);
 void finish(JNIEnv* env, jobject ctx);
+void setKeepScreenOn(bool on);
 
 void Java_org_golang_app_GoNativeActivity_filePickerReturned(JNIEnv *env, jclass clazz, jstring str);
 */
@@ -89,6 +91,13 @@ func GoBack() {
 	if err != nil { // a Java exception, not worth ending the app for
 		log.Printf("app: %v", err)
 	}
+}
+
+// KeepScreenOn keeps the screen on while the app's window is visible, or lets it turn
+// off again. It can be called from any goroutine and holds for activities created
+// later.
+func KeepScreenOn(on bool) {
+	C.setKeepScreenOn(C.bool(on))
 }
 
 // RunOnJVM runs fn on a new goroutine locked to an OS thread with a JNIEnv.
@@ -350,7 +359,7 @@ func hideSoftInput(vm, jniEnv, ctx uintptr) error {
 	return nil
 }
 
-var fileCallback func(string, func())
+var fileCallback fileCallbackSlot
 
 var errNoFilePicker = errors.New("the activity cannot show a file picker")
 
@@ -364,8 +373,7 @@ func filePickerReturned(str *C.char) {
 // content streams (a cloud provider downloads the file first): it runs on a goroutine
 // of its own so that it cannot block the UI thread into an ANR.
 func returnFilePick(uris string) {
-	cb := fileCallback
-	fileCallback = nil
+	cb := fileCallback.take()
 	if cb == nil {
 		return
 	}
@@ -417,7 +425,7 @@ func mimeStringFromFilter(filter *FileFilter) string {
 }
 
 func driverShowFileOpenPicker(callback func(string, func()), filter *FileFilter) {
-	fileCallback = callback
+	fileCallback.set(callback)
 
 	mimes := mimeStringFromFilter(filter)
 	mimeStr := C.CString(mimes)
@@ -443,7 +451,7 @@ func driverShowFileOpenPicker(callback func(string, func()), filter *FileFilter)
 }
 
 func driverShowFileSavePicker(callback func(string, func()), filter *FileFilter, filename string) {
-	fileCallback = callback
+	fileCallback.set(callback)
 
 	mimes := mimeStringFromFilter(filter)
 	mimeStr := C.CString(mimes)
@@ -495,6 +503,30 @@ func mainUI(vm, jniEnv, ctx uintptr) error {
 		C.surface = nil // unusable either way
 		currentWindow = nil
 	}
+	// EGL_CONTEXT_LOST (a power management event) took every GL object with the
+	// context. The context goes with the surface and the next surface gets a new one;
+	// a new GL context generation makes the driver drop its textures and shaders and
+	// initialise the painter again, as after an iOS scene reconnect.
+	loseContext := func() {
+		C.destroyEGLContext()
+		currentWindow = nil
+		theApp.glContextGen.Add(1)
+	}
+	createSurface := func(w *C.ANativeWindow) error {
+		errStr := C.createEGLSurface(w)
+		if errStr == nil {
+			return nil
+		}
+		errNum := C.eglGetError()
+		if errNum == C.EGL_CONTEXT_LOST { // lost while there was no surface: try a new context
+			loseContext()
+			if errStr = C.createEGLSurface(w); errStr == nil {
+				return nil
+			}
+			errNum = C.eglGetError()
+		}
+		return fmt.Errorf("%s (%s)", C.GoString(errStr), eglErrorString(errNum))
+	}
 	ensureSurface := func(w *C.ANativeWindow) error {
 		if C.surface != nil {
 			if currentWindow == w {
@@ -503,8 +535,7 @@ func mainUI(vm, jniEnv, ctx uintptr) error {
 			destroySurface()
 		}
 
-		if errStr := C.createEGLSurface(w); errStr != nil {
-			err := fmt.Errorf("%s (%s)", C.GoString(errStr), eglGetError())
+		if err := createSurface(w); err != nil {
 			if C.surface != nil { // leave no half made surface: the next window event starts afresh
 				destroySurface()
 			}
@@ -514,6 +545,22 @@ func mainUI(vm, jniEnv, ctx uintptr) error {
 		DisplayMetrics.WidthPx = int(C.ANativeWindow_getWidth(w))
 		DisplayMetrics.HeightPx = int(C.ANativeWindow_getHeight(w))
 		return nil
+	}
+	// recoverContext makes the context and surface again after EGL_CONTEXT_LOST while
+	// drawing, before Publish returns so that the driver's next frame sees the new
+	// generation. Without a surface the driver stops drawing, as when the window is
+	// destroyed, until the next window event makes one.
+	recoverContext := func() {
+		w := currentWindow
+		loseContext()
+		if w != nil {
+			err := ensureSurface(w)
+			if err == nil {
+				return // the driver's next frame initialises the painter again
+			}
+			log.Printf("app: cannot make the window surface again: %v", err)
+		}
+		theApp.sendLifecycle(lifecycle.StageAlive)
 	}
 
 	for {
@@ -565,7 +612,11 @@ func mainUI(vm, jniEnv, ctx uintptr) error {
 			if C.surface != nil {
 				// eglSwapBuffers blocks until vsync.
 				if C.eglSwapBuffers(C.display, C.surface) == C.EGL_FALSE {
-					log.Printf("app: failed to swap buffers (%s)", eglGetError())
+					errNum := C.eglGetError()
+					log.Printf("app: failed to swap buffers (%s)", eglErrorString(errNum))
+					if errNum == C.EGL_CONTEXT_LOST {
+						recoverContext()
+					}
 				}
 			}
 			select {
@@ -703,7 +754,11 @@ func keyEditsText(k key.Event) bool {
 }
 
 func eglGetError() string {
-	switch errNum := C.eglGetError(); errNum {
+	return eglErrorString(C.eglGetError())
+}
+
+func eglErrorString(errNum C.EGLint) string {
+	switch errNum {
 	case C.EGL_SUCCESS:
 		return "EGL_SUCCESS"
 	case C.EGL_NOT_INITIALIZED:

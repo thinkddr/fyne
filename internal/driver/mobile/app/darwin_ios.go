@@ -418,12 +418,11 @@ func driverHideVirtualKeyboard() {
 	C.hideKeyboard()
 }
 
-var fileCallback func(string, func())
+var fileCallback fileCallbackSlot
 
 //export filePickerReturned
 func filePickerReturned(str *C.char, urlPtr unsafe.Pointer) {
-	cb := fileCallback
-	fileCallback = nil
+	cb := fileCallback.take()
 	if cb == nil {
 		if urlPtr != nil {
 			C.closeFileResource(urlPtr)
@@ -440,7 +439,7 @@ func filePickerReturned(str *C.char, urlPtr unsafe.Pointer) {
 }
 
 func driverShowFileOpenPicker(callback func(string, func()), filter *FileFilter) {
-	fileCallback = callback
+	fileCallback.set(callback)
 
 	mimeStr, extStr := cStringsForFilter(filter)
 	defer C.free(unsafe.Pointer(mimeStr))
@@ -450,7 +449,7 @@ func driverShowFileOpenPicker(callback func(string, func()), filter *FileFilter)
 }
 
 func driverShowFileSavePicker(callback func(string, func()), filter *FileFilter, filename string) {
-	fileCallback = callback
+	fileCallback.set(callback)
 
 	mimeStr, extStr := cStringsForFilter(filter)
 	defer C.free(unsafe.Pointer(mimeStr))
