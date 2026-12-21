@@ -121,9 +121,24 @@ jobs:
         # A step that times out fails and the job goes on, so its log and the
         # diagnosis below survive; a job cancelled at its own timeout keeps none.
         timeout-minutes: 45
+        shell: bash
         env:
           TASK_GEOMETRY_BINARY: ${{ runner.temp }}/fyne-ios-iphonesimulator
-        run: bash .github/ios-geometry/run.sh
+        # Also written to a file kept below: a runner that stalls after this step is
+        # cancelled at the job's timeout, and GitHub then loses the job's whole log.
+        run: bash .github/ios-geometry/run.sh 2>&1 | tee "$RUNNER_TEMP/geometry-probe.log"
+      - name: Keep the UIKit probe's log
+        if: always() && matrix.sdk == 'iphonesimulator'
+        timeout-minutes: 5
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: uikit-probe-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/geometry-probe.log
+            ${{ runner.temp }}/geometry-*.stdout
+            ${{ runner.temp }}/geometry-*.stderr
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Say where the UIKit probe stopped
         if: failure() && matrix.sdk == 'iphonesimulator'
         timeout-minutes: 8

@@ -51,9 +51,17 @@ stop_sampler() {
 started=()
 cleanup() {
   stop_sampler
+  geometry_deadline=$(( $(date +%s) + 300 ))
   for simulator in ${started[@]+"${started[@]}"}; do
-    watchdog 60 xcrun simctl shutdown "$simulator" >/dev/null 2>&1 || true
+    watchdog 120 xcrun simctl shutdown "$simulator" >/dev/null 2>&1 || true
   done
+  # A watchdog ends xcodebuild, not the test runner and the app it drives in the
+  # simulator: whatever a shutdown could not stop would hold the runner after this step.
+  if pgrep -x launchd_sim >/dev/null 2>&1; then
+    echo 'A simulator outlived its shutdown; stopping it' >&2
+    pkill -9 -x launchd_sim >/dev/null 2>&1 || true
+  fi
+  runner_load "phase=end"
 }
 trap cleanup EXIT
 # What the probe said, what the simulator logged about it and any crash report.
