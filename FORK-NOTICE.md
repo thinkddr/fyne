@@ -51,11 +51,11 @@ rectangles are converted into view coordinates; only a docked full-width overlap
 reserves the bottom edge, so floating and undocked keyboards do not shrink the
 whole canvas. Existing native touch cancellation remains intact.
 
-This source requires Go 1.26 for stable `golang.org/x/image v0.47.0` and
-`golang.org/x/net v0.61.0`, which fix the five inherited image/network
-vulnerabilities. Their required module graph updates are retained. CI exercises the latest
-supported Go 1.26 patch and stable Go; the Apple gate uses Go 1.27.3 and stable
-Xcode 27.0. The manifest must pass `go mod tidy -diff`.
+This source requires the latest stable Go, currently 1.27.5; that also covers
+`golang.org/x/image v0.47.0` and `golang.org/x/net v0.61.0`, which fix the five
+inherited image/network vulnerabilities. Their required module graph updates are
+retained. CI exercises stable Go; the Apple gate uses Go 1.27.5 with Xcode 27.0
+for device builds and Xcode 27.2's simulator. The manifest must pass `go mod tidy -diff`.
 
 Before publication, all five fork workflows must pass for the final source.
 Apple CI compiles and links the actual driver for device and simulator, then
