@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -123,6 +124,30 @@ func TestShutdownWithConcurrentDo(t *testing.T) {
 	for range 3 {
 		out, err := startTestHelper(t, "shutdown")
 		require.NoError(t, err, out)
+	}
+}
+
+// TestInitGLFW_NoDisplay starts the driver without a usable display: the process
+// must exit with a message rather than panic on the next GLFW call.
+func TestInitGLFW_NoDisplay(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the display is chosen through environment variables on Linux only")
+	}
+
+	noDisplay := []string{"DISPLAY=", "WAYLAND_DISPLAY=", "XDG_SESSION_TYPE=", "FYNE_PLATFORM="}
+	for name, env := range map[string][]string{
+		"no display": noDisplay,
+		// GLFW reports this as a platform error, which the binding only logs.
+		"unreachable Wayland": append(noDisplay, "FYNE_PLATFORM=wayland", "WAYLAND_DISPLAY=fyne-test-missing-display"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := startTestHelper(t, "init", env...)
+			var exit *exec.ExitError
+			require.ErrorAs(t, err, &exit, out)
+			assert.Equal(t, 1, exit.ExitCode(), out)
+			assert.Contains(t, out, "failed to initialise GLFW")
+			assert.NotContains(t, out, "panic")
+		})
 	}
 }
 
