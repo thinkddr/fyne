@@ -19,7 +19,15 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: stable
-      - run: go build -o sonda ./cmd/sondazoom
+      - name: Build against a GLFW that accepts the software renderer
+        run: |
+          go mod download github.com/go-gl/glfw/v3.4/glfw
+          cp -R "$(go list -m -f '{{.Dir}}' github.com/go-gl/glfw/v3.4/glfw)" ../glfw
+          chmod -R u+w ../glfw
+          sed -i '' 's/ADD_ATTRIB(NSOpenGLPFAAccelerated);//' ../glfw/glfw/src/nsgl_context.m
+          ! grep -n 'ADD_ATTRIB(NSOpenGLPFAAccelerated)' ../glfw/glfw/src/nsgl_context.m
+          go mod edit -replace github.com/go-gl/glfw/v3.4/glfw=../glfw
+          go build -o sonda ./cmd/sondazoom
       - name: Sonda
         run: |
           sw_vers
