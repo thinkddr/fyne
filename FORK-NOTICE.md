@@ -1,10 +1,10 @@
 # Fork notice
 
 This repository contains a downstream modification of
-[Fyne v2.8.2](https://github.com/fyne-io/fyne/tree/v2.8.2). This document describes
-source version `v2.8.2-sytue.2`. Published versions are listed in
+[Fyne v2.8.5](https://github.com/fyne-io/fyne/tree/v2.8.5). This document describes
+source version `v2.8.5-sytue.5`. Published versions are listed in
 [Tags](https://github.com/thinkddr/fyne/tags); the prior release is
-[v2.8.2-sytue.1](https://github.com/thinkddr/fyne/tree/v2.8.2-sytue.1).
+[v2.8.5-sytue.4](https://github.com/thinkddr/fyne/tree/v2.8.5-sytue.4).
 It preserves the canonical Go module path `fyne.io/fyne/v2` and the upstream
 API, with the dependency security updates described below.
 
@@ -24,7 +24,7 @@ required by LICENSE. Fyne.io and its contributors do not endorse this independen
 downstream release. General upstream documentation is preserved in
 [UPSTREAM-README.md](UPSTREAM-README.md).
 
-## Fewer wake-ups, repaints and font copies (after v2.8.5-sytue.4)
+## Fewer wake-ups, repaints and font copies in v2.8.5-sytue.5
 
 - **Animations that hold still.** An animation can tell the runner, from inside its
   tick, how long it will not change anything (`animation.SkipFor`; from outside the
@@ -59,8 +59,8 @@ The GLFW driver no longer polls on a fixed 60 Hz ticker. It waits in
 the last frame is at least one frame interval old it paints at once; while
 something keeps changing it paints at most once per refresh of the primary monitor
 (60 to 240 Hz). An idle window wakes once per second for cache housekeeping. The
-mobile driver keeps its ticker but asks for a frame as soon as a touch, a key or a
-queued function leaves the canvas dirty. The browser (wasm) loop is unchanged.
+mobile driver kept its ticker until v2.8.5-sytue.5 but asks for a frame as soon as a
+touch, a key or a queued function leaves the canvas dirty. The browser (wasm) loop is unchanged.
 
 Measured under Xvfb with Mesa from a synthetic key press (XTest) to the changed
 pixel read back from the X server, 150 samples: mean 10.5 ms, p90 16.7 ms, max
