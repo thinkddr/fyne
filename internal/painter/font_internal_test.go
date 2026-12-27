@@ -474,3 +474,59 @@ func TestWalkStringKeycapInText(t *testing.T) {
 //	f.IndexInvoked = true
 //	return f.IndexFunc(r)
 //}
+
+// TestCachedFontFace_LoadsFallbacksOnDemand checks that text the theme font has all of
+// does not load any other: parsing the emoji font alone takes several MB.
+func TestCachedFontFace_LoadsFallbacksOnDemand(t *testing.T) {
+	ClearFontCache()
+	defer ClearFontCache()
+
+	faces := CachedFontFace(fyne.TextStyle{Bold: true}, nil, nil).Fonts.(*dynamicFontMap)
+	setUp := 1 + len(faces.later)
+	MeasureString(faces, "Hello, wörld 123", 14, fyne.TextStyle{})
+	assert.Len(t, faces.faces, 1, "a fallback font was loaded for text that the theme font has")
+	assert.Equal(t, 1, mapLength(&parsedFonts))
+
+	if emoji := theme.DefaultEmojiFont(); emoji != nil {
+		size, _ := MeasureString(faces, "😀", 14, fyne.TextStyle{})
+		assert.Positive(t, size.Width)
+		face := faces.ResolveFace('😀')
+		assert.Equal(t, loadMeasureFont(emoji).Font, face.Font, "the emoji is drawn with another font")
+	}
+
+	// In the order in which they were set up, each once, and before any system font.
+	const noFontHasIt = '\U0010FFFF'
+	assert.Same(t, faces.faces[0], faces.ResolveFace(noFontHasIt))
+	assert.Empty(t, faces.later)
+	assert.LessOrEqual(t, len(faces.faces)-faces.added, setUp)
+	assert.True(t, faces.setUp(faces.faces[0]))
+}
+
+func TestDynamicFontMap_KeepsTheOrder(t *testing.T) {
+	text := loadMeasureFont(theme.DefaultTextFont())
+	mono := loadMeasureFont(theme.DefaultTextMonospaceFont())
+	symbols := loadMeasureFont(theme.DefaultSymbolFont())
+	var loaded []string
+	later := func(name string, face *font.Face) func() *font.Face {
+		return func() *font.Face {
+			loaded = append(loaded, name)
+			return face
+		}
+	}
+	faces := &dynamicFontMap{family: "sans-serif", faces: []*font.Face{symbols}}
+	faces.addLater(later("missing", nil)) // a font that did not load is skipped
+	faces.addLater(later("text", text))
+	faces.addLater(later("mono", mono))
+
+	assert.Same(t, text, faces.ResolveFace('a'), "both have it, the first one draws it")
+	assert.Equal(t, []string{"missing", "text"}, loaded)
+	assert.Same(t, text, faces.ResolveFace('b'))
+	assert.Equal(t, []string{"missing", "text"}, loaded, "loaded again")
+	assert.True(t, faces.setUp(text))
+
+	added := loadMeasureFont(theme.DefaultTextBoldFont())
+	faces.later = nil
+	faces.addFace(added)
+	assert.False(t, faces.setUp(added), "a font found in the system is not one of the map")
+	assert.True(t, faces.setUp(symbols))
+}

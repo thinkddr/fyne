@@ -1339,20 +1339,25 @@ func splitLines(seg RichTextSegment) []rowBoundary {
 	return append(lines, rowBoundary{[]RichTextSegment{seg}, len(lines), low, length, false, 0})
 }
 
-func truncateLimit(s string, text *canvas.Text, limit int, ellipsis []rune) (int, bool) {
-	face := paint.CachedFontFace(text.TextStyle, text.FontSource, text)
+func truncateLimit(s string, text *canvas.Text, limit int, ellipsis []rune) (count int, full bool) {
+	fonts := paint.CachedFontFace(text.TextStyle, text.FontSource, text).Fonts
+	paint.Shape(func(shaper *shaping.HarfbuzzShaper, segmenter *shaping.Segmenter) {
+		count, full = truncateRunes([]rune(s), fonts, float32ToFixed266(text.TextSize), limit, ellipsis, shaper, segmenter)
+	})
+	return count, full
+}
 
-	runes := []rune(s)
+func truncateRunes(runes []rune, fonts shaping.Fontmap, size fixed.Int26_6, limit int, ellipsis []rune,
+	shaper *shaping.HarfbuzzShaper, segmenter *shaping.Segmenter,
+) (int, bool) {
 	in := shaping.Input{
 		Text:      ellipsis,
 		RunStart:  0,
 		RunEnd:    len(ellipsis),
 		Direction: di.DirectionLTR,
-		Face:      face.Fonts.ResolveFace(ellipsis[0]),
-		Size:      float32ToFixed266(text.TextSize),
+		Face:      fonts.ResolveFace(ellipsis[0]),
+		Size:      size,
 	}
-	shaper := &shaping.HarfbuzzShaper{}
-	segmenter := &shaping.Segmenter{}
 
 	conf := shaping.WrapConfig{}
 	conf = conf.WithTruncator(shaper, in)
@@ -1362,7 +1367,7 @@ func truncateLimit(s string, text *canvas.Text, limit int, ellipsis []rune) (int
 
 	in.Text = runes
 	in.RunEnd = len(runes)
-	ins := segmenter.Split(in, face.Fonts)
+	ins := segmenter.Split(in, fonts)
 	outs := make([]shaping.Output, len(ins))
 	for i, in := range ins {
 		outs[i] = shaper.Shape(in)

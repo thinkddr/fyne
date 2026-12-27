@@ -116,6 +116,39 @@ func TestNextWake(t *testing.T) {
 	assert.LessOrEqual(t, overdue, time.Duration(0), "an overdue frame is painted without waiting")
 }
 
+// TestNextWakeWithAnimation checks that the loop sleeps between the changes of an
+// animation that holds still, like the blinking cursor, and not between the ones of an
+// animation that moves.
+func TestNextWakeWithAnimation(t *testing.T) {
+	const still = 200 * time.Millisecond
+	frame := time.Second / 60
+	blink := fyne.NewAnimation(time.Hour, func(float32) { d.HoldAnimation(still) })
+	move := fyne.NewAnimation(time.Hour, func(float32) {})
+	var blinking, moving time.Duration
+	runOnMain(func() {
+		for i := 0; i < 10 && d.windowNeedsFrame(); i++ {
+			for _, w := range d.windows {
+				w.(*window).ensurePositionProcessed()
+				w.(*window).shouldExpand = false
+			}
+			d.drawSingleFrame()
+		}
+		d.StartAnimation(blink)
+		d.animation.TickAnimations() // picked up
+		d.animation.TickAnimations()
+		blinking = d.nextWake(time.Now(), frame)
+		d.StartAnimation(move)
+		d.animation.TickAnimations()
+		d.animation.TickAnimations()
+		moving = d.nextWake(time.Now(), frame)
+		d.StopAnimation(blink)
+		d.StopAnimation(move)
+	})
+	assert.Greater(t, blinking, still/2, "awake while the animation holds still")
+	assert.LessOrEqual(t, blinking, still)
+	assert.LessOrEqual(t, moving, frame, "an animation that moves is ticked on each frame")
+}
+
 // TestShutdownWithConcurrentDo quits a driver while goroutines keep sending it
 // functions: none of them may panic and every caller waiting for its function
 // must return.

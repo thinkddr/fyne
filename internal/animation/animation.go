@@ -15,6 +15,7 @@ type anim struct {
 	pinTime      time.Time
 	pinProgress  float32
 	stopped      bool
+	idleUntil    time.Time // no tick before this, see SkipFor
 }
 
 func newAnim(a *fyne.Animation) *anim {
@@ -57,4 +58,18 @@ func (a *anim) setStopped() {
 
 func (a *anim) isStopped() bool {
 	return a.stopped
+}
+
+// readSkip takes the skip that the Tick callback just asked for, if any.
+func (a *anim) readSkip() {
+	d := time.Duration(skipFor.Swap(0))
+	if d <= 0 {
+		a.idleUntil = time.Time{}
+		return
+	}
+	a.idleUntil = time.Now().Add(d)
+}
+
+func (a *anim) isIdle() bool {
+	return !a.idleUntil.IsZero() && time.Now().Before(a.idleUntil)
 }

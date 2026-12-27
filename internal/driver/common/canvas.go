@@ -3,6 +3,7 @@ package common
 import (
 	"image/color"
 	"reflect"
+	"sync/atomic"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -47,7 +48,7 @@ type Canvas struct {
 	// the refreshQueue is an unbounded queue which is able to cache
 	// arbitrary number of fyne.CanvasObject for the rendering.
 	refreshQueue deduplicatedObjectQueue
-	dirty        bool
+	dirty        atomic.Bool
 
 	mWindowHeadTree, contentTree, menuTree *renderCacheTree
 }
@@ -279,6 +280,12 @@ func (c *Canvas) Painter() gl.Painter {
 // Refresh refreshes a canvas object.
 func (c *Canvas) Refresh(obj fyne.CanvasObject) {
 	c.refreshQueue.In(obj)
+	// The frame that a dirty canvas is waiting for clears the flag before it empties the
+	// queue, so it will include obj. Without this, each of the many refreshes of a frame
+	// had to find out which goroutine it runs on, which takes microseconds.
+	if c.dirty.Load() {
+		return
+	}
 	async.EnsureMain(c.SetDirty)
 }
 
@@ -306,14 +313,12 @@ func (c *Canvas) SetContentTreeAndFocusMgr(content fyne.CanvasObject) {
 // CheckDirtyAndClear returns true if the canvas is dirty and
 // clears the dirty state atomically.
 func (c *Canvas) CheckDirtyAndClear() bool {
-	wasDirty := c.dirty
-	c.dirty = false
-	return wasDirty
+	return c.dirty.Swap(false)
 }
 
 // SetDirty sets canvas dirty flag atomically.
 func (c *Canvas) SetDirty() {
-	c.dirty = true
+	c.dirty.Store(true)
 	if hook := WakeHook; hook != nil {
 		hook()
 	}
@@ -321,7 +326,7 @@ func (c *Canvas) SetDirty() {
 
 // IsDirty reports whether the canvas needs a repaint, without clearing the flag.
 func (c *Canvas) IsDirty() bool {
-	return c.dirty
+	return c.dirty.Load()
 }
 
 // WakeHook is called, when a driver sets it, every time a canvas is marked dirty so

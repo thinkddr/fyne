@@ -307,8 +307,14 @@ func (d *gLDriver) nextWake(lastFrame time.Time, frameInterval time.Duration) ti
 	if queuedFuncs.Load() > 0 {
 		return 0
 	}
-	if d.animation.Running() || d.windowNeedsFrame() {
-		return time.Until(lastFrame.Add(frameInterval))
+	nextFrame := time.Until(lastFrame.Add(frameInterval))
+	if d.windowNeedsFrame() {
+		return nextFrame
+	}
+	if next, running := d.animation.NextTick(); running {
+		// An animation that holds still says until when: a blinking cursor must not
+		// keep the loop awake at the frame rate.
+		return max(nextFrame, min(time.Until(next), idleWakeInterval))
 	}
 	return idleWakeInterval
 }

@@ -24,6 +24,33 @@ required by LICENSE. Fyne.io and its contributors do not endorse this independen
 downstream release. General upstream documentation is preserved in
 [UPSTREAM-README.md](UPSTREAM-README.md).
 
+## Fewer wake-ups, repaints and font copies (after v2.8.5-sytue.4)
+
+- **Animations that hold still.** An animation can tell the runner, from inside its
+  tick, how long it will not change anything (`animation.SkipFor`; from outside the
+  module, the `HoldAnimation(time.Duration)` method that the desktop and mobile drivers
+  have, found with an interface assertion). The runner keeps it without ticking it, and
+  the desktop loop sleeps until the first animation that needs a frame.
+- **Entry cursor.** Its fade, which lasts about 50 ms, is one step halfway instead of
+  one per frame, and it holds still between changes. Typing shows it at once.
+- **Mobile loop without a ticker.** A timer replaces the fixed 60 Hz ticker: it only runs
+  while an animation is active or the canvas is dirty, with a wake-up per second for
+  housekeeping. A change is painted once; the dirty flag was cleared after painting, so
+  each one was painted twice.
+- **Fonts on demand.** The fallback, emoji, symbol and system-language faces are parsed
+  when a rune needs them and not with the first text of each style.
+- **Less work per refresh.** `Canvas.Refresh` returns at once if the canvas is already
+  dirty, before the goroutine check (about 3 µs, from a stack trace). Truncating a label
+  shares the shaper of the painter: 80 to 33 µs.
+
+Measured on 4 cores under Xvfb with Mesa's software renderer. Parsing NotoSans keeps
+1.5 MB per style and the emoji font 4.7 MB. A window with a focused entry went from
+about 680 to 300 context switches per second and from 39 to 20 ms of CPU per second; in
+a large window the software renderer dominates and only the wake-ups fall. Animations
+cost the same and keep their frame rate. The mobile loop was measured in the desktop
+simulator, once: 12.6 to 8.9 ms/s idle. **Not measured** on an iOS or Android device, nor
+with a real GPU.
+
 ## Event-driven desktop loop and immediate mobile paint (after v2.8.2-sytue.6)
 
 The GLFW driver no longer polls on a fixed 60 Hz ticker. It waits in

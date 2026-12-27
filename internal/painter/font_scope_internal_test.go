@@ -76,6 +76,11 @@ func TestCachedFontFace_RefreshedOverrideReusesParsedFonts(t *testing.T) {
 	rescope(text, th, scope)
 	refreshed := CachedFontFace(fyne.TextStyle{}, nil, text).Fonts.(*dynamicFontMap)
 	require.NotSame(t, first, refreshed)
+	const noFontHasIt = '\U0010FFFF' // makes both load all of their fonts
+	MeasureString(first, string(noFontHasIt), 14, fyne.TextStyle{})
+	MeasureString(refreshed, string(noFontHasIt), 14, fyne.TextStyle{})
+	require.Greater(t, len(first.faces), 1)
+	require.Len(t, refreshed.faces, len(first.faces))
 	for i, face := range first.faces {
 		assert.True(t, face.Font == refreshed.faces[i].Font, "font %d was parsed again", i)
 	}

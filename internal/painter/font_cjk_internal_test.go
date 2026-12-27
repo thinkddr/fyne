@@ -46,9 +46,10 @@ func useHanFonts(t *testing.T, names ...string) {
 func shapedFamilies(t *testing.T, s string, setUp ...*font.Face) []string {
 	t.Helper()
 
-	faces := &dynamicFontMap{family: fontscan.SansSerif, faces: []*font.Face{loadMeasureFont(theme.DefaultTextFont())}, fixed: 1}
-	faces.faces = append(faces.faces, setUp...)
-	faces.fixed += len(setUp)
+	faces := &dynamicFontMap{family: fontscan.SansSerif, faces: []*font.Face{loadMeasureFont(theme.DefaultTextFont())}}
+	for _, face := range setUp {
+		faces.addLater(func() *font.Face { return face })
+	}
 	runBufferMut.Lock()
 	defer runBufferMut.Unlock()
 	shaped := shapeString(faces, s, fixed.I(20))

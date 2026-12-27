@@ -62,7 +62,7 @@ type driver struct {
 	onConfigChanged func(*Configuration)
 	painting        bool
 	lastPaintSent   time.Time
-	drawTicker      *time.Ticker
+	frames          frameClock
 	glGeneration    uint64
 	running         bool
 	queuedFuncs     *async.UnboundedChan[func()]
@@ -195,13 +195,13 @@ func (d *driver) Run() {
 			})
 		})
 
-		draw := time.NewTicker(time.Second / 60)
-		// Start stopped: before StageVisible (e.g. iOS background launch without a
-		// scene), waking at 60 Hz burns background CPU budget for nothing.
-		draw.Stop()
-		d.drawTicker = draw
+		// Starts stopped: before StageVisible (e.g. iOS background launch without a
+		// scene), waking up burns background CPU budget for nothing.
+		d.frames.init()
+		common.WakeHook = d.frames.wake
 		defer func() {
-			draw.Stop()
+			common.WakeHook = nil
+			d.frames.stop()
 			l := fyne.CurrentApp().Lifecycle().(*intapp.Lifecycle)
 
 			// exhaust the event queue
@@ -217,13 +217,20 @@ func (d *driver) Run() {
 		}()
 
 		for {
+			d.scheduleFrame()
 			select {
-			case <-draw.C:
+			case <-d.frames.woken:
+				// Another goroutine left something to paint: schedule it.
+				d.frames.awake()
+			case <-d.frames.timer.C:
+				d.frames.awake()
 				d.sendPaintEvent()
 			case fn := <-d.queuedFuncs.Out():
+				d.frames.awake()
 				fn()
 				d.paintIfIdle()
 			case e, ok := <-a.Events():
+				d.frames.awake()
 				if !ok {
 					return // events channel closed, app done
 				}
@@ -272,12 +279,11 @@ func (d *driver) Run() {
 }
 
 // paintIfIdle asks for a frame right away when a touch, a key or a function queued
-// with fyne.Do has left the canvas dirty and the last frame is at least one tick
-// old. Without it the change waited for the next tick of the 60 Hz draw ticker,
-// 8 ms on average and up to 17 ms after the finger lifted. The ticker still paces
-// continuous changes, so this never paints faster than it.
+// with fyne.Do has left the canvas dirty and the last frame is at least one frame
+// interval old. The frame clock paces continuous changes, so this never paints faster
+// than it.
 func (d *driver) paintIfIdle() {
-	if d.painting || d.glctx == nil || time.Since(d.lastPaintSent) < time.Second/60 {
+	if d.painting || d.glctx == nil || time.Since(d.lastPaintSent) < frameInterval {
 		return
 	}
 	current := d.currentWindow()
@@ -330,18 +336,14 @@ func (d *driver) handleLifecycle(e lifecycle.Event, w *window) {
 	switch e.Crosses(lifecycle.StageVisible) {
 	case lifecycle.CrossOn:
 		d.glctx, _ = e.DrawContext.(gl.Context)
-		if d.drawTicker != nil {
-			d.drawTicker.Reset(time.Second / 60)
-		}
+		d.frames.running = true
 		// this is a fix for some android phone to prevent the app from being drawn as a blank screen after being pushed in the background
 		c.Content().Refresh()
 
 		d.sendPaintEvent()
 	case lifecycle.CrossOff:
 		d.glctx = nil
-		if d.drawTicker != nil {
-			d.drawTicker.Stop()
-		}
+		d.frames.stop()
 	}
 	switch e.Crosses(lifecycle.StageFocused) {
 	case lifecycle.CrossOn: // foregrounding
@@ -408,11 +410,12 @@ func (d *driver) handlePaint(e paint.Event, w *window) {
 	d.syncGLContext()
 	d.animation.TickAnimations()
 	needsInit := !c.initialized || !c.Painter().IsInitialized()
-	var freed uint64
-	if !needsInit {
-		freed = c.FreeDirtyTextures()
+	// Clear the flag first, whatever there is to free: a refresh sets both, so leaving it
+	// set painted the same frame again, and one that arrives from now on must set it.
+	canvasNeedRefresh := c.CheckDirtyAndClear()
+	if !needsInit && c.FreeDirtyTextures() > 0 {
+		canvasNeedRefresh = true
 	}
-	canvasNeedRefresh := freed > 0 || c.CheckDirtyAndClear()
 	if !needsInit && !canvasNeedRefresh {
 		cache.Clean(false)
 		return
@@ -518,6 +521,7 @@ func (d *driver) sendPaintEvent() {
 	d.app.Send(paint.Event{})
 	d.painting = true
 	d.lastPaintSent = time.Now()
+	d.frames.sent(d.lastPaintSent)
 }
 
 func (d *driver) setTheme(dark bool) {

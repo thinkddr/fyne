@@ -48,7 +48,10 @@ var (
 	loaded       bool
 )
 
-var shaper = &shaping.HarfbuzzShaper{}
+var (
+	shaper    = &shaping.HarfbuzzShaper{}
+	segmenter = &shaping.Segmenter{}
+)
 
 func loadMap() {
 	loaded = true
@@ -93,14 +96,6 @@ func lookupRuneFont(r rune, family string, aspect font.Aspect) *font.Face {
 }
 
 func lookupFaces(theme, fallback fyne.Resource, additional []fyne.Resource, family string, style fyne.TextStyle) (faces *dynamicFontMap) {
-	f1 := loadMeasureFont(theme)
-	if theme == fallback {
-		faces = &dynamicFontMap{family: family, faces: []*font.Face{f1}}
-	} else {
-		f2 := loadMeasureFont(fallback)
-		faces = &dynamicFontMap{family: family, faces: []*font.Face{f1, f2}}
-	}
-
 	aspect := font.Aspect{Style: font.StyleNormal}
 	if style.Italic {
 		aspect.Style = font.StyleItalic
@@ -109,16 +104,17 @@ func lookupFaces(theme, fallback fyne.Resource, additional []fyne.Resource, fami
 		aspect.Weight = font.WeightBold
 	}
 
+	// Most text needs the font of the theme alone. The others take several MB and a few
+	// milliseconds to parse, more so the emoji one, and the last one looks through the
+	// fonts of the system: each is loaded for the first rune that gets to it.
+	faces = &dynamicFontMap{family: family, faces: []*font.Face{loadMeasureFont(theme)}}
+	if theme != fallback {
+		faces.addLater(func() *font.Face { return loadMeasureFont(fallback) })
+	}
 	for _, added := range additional {
-		faces.addFace(loadMeasureFont(added))
+		faces.addLater(func() *font.Face { return loadMeasureFont(added) })
 	}
-
-	local := lookupLangFont(family, aspect)
-	if local != nil {
-		faces.addFace(local)
-	}
-	faces.fixed = len(faces.faces)
-
+	faces.addLater(func() *font.Face { return lookupLangFont(family, aspect) })
 	return faces
 }
 
@@ -131,7 +127,7 @@ func CachedFontFace(style fyne.TextStyle, source fyne.Resource, o fyne.CanvasObj
 			if face == nil {
 				face = loadMeasureFont(theme.TextFont())
 			}
-			faces := &dynamicFontMap{family: source.Name(), faces: []*font.Face{face}, fixed: 1}
+			faces := &dynamicFontMap{family: source.Name(), faces: []*font.Face{face}}
 
 			val = &FontCacheItem{Fonts: faces}
 			fontCustomCache.Store(source, val)
@@ -171,13 +167,9 @@ func CachedFontFace(style fyne.TextStyle, source fyne.Resource, o fyne.CanvasObj
 		case style.Symbol:
 			th := theme.SymbolFont()
 			fallback := theme.DefaultSymbolFont()
-			f1 := loadMeasureFont(th)
-
-			if th == fallback {
-				faces = &dynamicFontMap{family: fontscan.SansSerif, faces: []*font.Face{f1}, fixed: 1}
-			} else {
-				f2 := loadMeasureFont(fallback)
-				faces = &dynamicFontMap{family: fontscan.SansSerif, faces: []*font.Face{f1, f2}, fixed: 2}
+			faces = &dynamicFontMap{family: fontscan.SansSerif, faces: []*font.Face{loadMeasureFont(th)}}
+			if th != fallback {
+				faces.addLater(func() *font.Face { return loadMeasureFont(fallback) })
 			}
 		default:
 			faces = lookupFaces(font1, theme.DefaultTextFont(), fallbacks, fontscan.SansSerif, style)
@@ -199,6 +191,7 @@ func ClearFontCache() {
 	runBufferMut.Lock()
 	clear(shapeCache)
 	shaper = &shaping.HarfbuzzShaper{}
+	segmenter = &shaping.Segmenter{} // its buffers point to the fonts of the last text
 	runBufferMut.Unlock()
 }
 
@@ -227,6 +220,17 @@ func ReleaseFontScope(scope string) {
 		return slices.Contains(released, key.faces)
 	})
 	runBufferMut.Unlock()
+}
+
+// Shape runs f with the shaper and the segmenter of this package, for code that lays text
+// out by itself. They keep what they worked out for each font and their buffers, which is
+// most of the cost of shaping a short text. No other text is shaped or measured while f
+// runs, so f must not call back into this package, and it may look runes up in any font map
+// but not keep anything that the segmenter returned.
+func Shape(f func(*shaping.HarfbuzzShaper, *shaping.Segmenter)) {
+	runBufferMut.Lock()
+	defer runBufferMut.Unlock()
+	f(shaper, segmenter)
 }
 
 // DrawString draws a string into an image.
@@ -362,7 +366,8 @@ var (
 	// shapeCache holds strings shaped for measuring until they are drawn, and
 	// the other way round.
 	shapeCache = make(map[shapeKey]*shapedString)
-	// runBufferMut guards runBuffer, shapeCache and the shared shaper.
+	// runBufferMut guards runBuffer, shapeCache, the shared shaper and segmenter, and
+	// the lookups in a dynamicFontMap, which may load a font.
 	runBufferMut async.Mutex
 )
 
@@ -442,7 +447,6 @@ func shapeString(faces shaping.Fontmap, s string, textSize fixed.Int26_6) *shape
 	in.Text = runes
 	in.RunStart = 0
 	in.RunEnd = len(runes)
-	segmenter := &shaping.Segmenter{}
 	for _, in := range splitEmojiSequences(in, faces, segmenter) {
 		inEnd := in.RunEnd
 
@@ -669,10 +673,23 @@ type noopLogger struct{}
 
 func (n noopLogger) Printf(string, ...any) {}
 
+// dynamicFontMap resolves each rune to the first of its faces that has it: the ones it
+// was set up with and then the ones that earlier lookups in the system found.
+//
+// It is used while shaping, with runBufferMut held.
 type dynamicFontMap struct {
-	faces  []*font.Face
+	faces  []*font.Face // the ones loaded so far, in order
 	family string
-	fixed  int // how many of faces were set up with the map, before lookups added any
+
+	// later loads the faces that the map was set up with and that no rune has needed
+	// yet, in order. A loader may return nil. They go before any face that a lookup
+	// adds, as lookups only start once there are none left.
+	later []func() *font.Face
+	added int // how many of faces, at the end, were added by lookups
+}
+
+func (d *dynamicFontMap) addLater(load func() *font.Face) {
+	d.later = append(d.later, load)
 }
 
 func (d *dynamicFontMap) ResolveFace(r rune) *font.Face {
@@ -682,6 +699,19 @@ func (d *dynamicFontMap) ResolveFace(r rune) *font.Face {
 		}
 	}
 
+	for len(d.later) > 0 {
+		f := d.later[0]()
+		d.later = d.later[1:]
+		if f == nil {
+			continue
+		}
+		d.faces = append(d.faces, f)
+		if _, ok := f.NominalGlyph(r); ok {
+			return f
+		}
+	}
+	d.later = nil
+
 	toAdd := lookupRuneFont(r, d.family, font.Aspect{})
 	if toAdd != nil {
 		d.addFace(toAdd)
@@ -689,6 +719,11 @@ func (d *dynamicFontMap) ResolveFace(r rune) *font.Face {
 	}
 
 	return d.faces[0]
+}
+
+// setUp reports whether face is one that the map was set up with.
+func (d *dynamicFontMap) setUp(face *font.Face) bool {
+	return slices.Contains(d.faces[:len(d.faces)-d.added], face)
 }
 
 // pinCJK returns the font map to shape text with. The CJK runes of text are
@@ -711,7 +746,7 @@ func (d *dynamicFontMap) pinCJK(text []rune) shaping.Fontmap {
 		if _, ok := face.NominalGlyph(r); !ok {
 			continue // no font draws it
 		}
-		if slices.Index(d.faces, face) < d.fixed {
+		if d.setUp(face) {
 			return d
 		}
 		if !slices.Contains(used, face) {
@@ -733,4 +768,5 @@ func (d *dynamicFontMap) pinCJK(text []rune) shaping.Fontmap {
 
 func (d *dynamicFontMap) addFace(f *font.Face) {
 	d.faces = append(d.faces, f)
+	d.added++
 }

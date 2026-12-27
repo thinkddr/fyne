@@ -235,3 +235,74 @@ func TestGLDriver_StopAnimationImmediatelyAndInsideTick(t *testing.T) {
 	assert.Zero(t, len(run.animations))
 	run.animationMutex.RUnlock()
 }
+
+func TestRunner_NextTick(t *testing.T) {
+	run := &Runner{}
+	_, running := run.NextTick()
+	assert.False(t, running)
+
+	const still = 40 * time.Millisecond
+	ticks := 0
+	a := fyne.NewAnimation(time.Hour, func(float32) {
+		ticks++
+		if ticks == 1 {
+			SkipFor(still)
+		}
+	})
+	run.Start(a)
+	next, running := run.NextTick()
+	assert.True(t, running)
+	assert.True(t, next.IsZero(), "an animation that has just started is due now")
+
+	started := time.Now()
+	run.TickAnimations()
+	next, running = run.NextTick()
+	assert.True(t, running)
+	assert.WithinRange(t, next, started.Add(still), time.Now().Add(still))
+
+	run.TickAnimations()
+	if time.Now().Before(next) {
+		assert.Equal(t, 1, ticks, "ticked while it holds still")
+	}
+
+	// Another animation that moves is due at once, whatever the first one says.
+	moving := fyne.NewAnimation(time.Hour, func(float32) {})
+	run.Start(moving)
+	next, _ = run.NextTick()
+	assert.True(t, next.IsZero())
+	run.TickAnimations() // picks it up
+	run.TickAnimations()
+	next, _ = run.NextTick()
+	assert.True(t, next.IsZero())
+	run.Stop(moving)
+
+	time.Sleep(time.Until(started.Add(2 * still)))
+	run.TickAnimations()
+	assert.Equal(t, 2, ticks, "not ticked once the time it asked for is over")
+	next, _ = run.NextTick()
+	assert.True(t, next.IsZero(), "a skip only lasts for the tick that asked for it")
+
+	run.Stop(a)
+	run.TickAnimations()
+	_, running = run.NextTick()
+	assert.False(t, running)
+}
+
+// TestRunner_SkipForDoesNotDelayACycle checks that an animation that holds still until
+// the end of its cycle still sees that end.
+func TestRunner_SkipForDoesNotDelayACycle(t *testing.T) {
+	run := &Runner{}
+	var values []float32
+	a := fyne.NewAnimation(20*time.Millisecond, func(f float32) {
+		values = append(values, f)
+		SkipFor(20 * time.Millisecond)
+	})
+	run.Start(a)
+	run.TickAnimations()
+	time.Sleep(25 * time.Millisecond)
+	run.TickAnimations()
+	assert.Len(t, values, 2)
+	assert.Equal(t, float32(1), values[1])
+	_, running := run.NextTick()
+	assert.False(t, running)
+}

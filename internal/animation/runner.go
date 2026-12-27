@@ -2,10 +2,30 @@ package animation
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
 )
+
+// skipFor carries what [SkipFor] was told from a Tick callback to the runner that
+// called it. Animations are ticked on the main goroutine, so one value is enough; it
+// is atomic because tests tick runners from other goroutines.
+var skipFor atomic.Int64
+
+// SkipFor is called from inside the Tick callback of an animation to say that it has
+// nothing to change for the duration d: the runner does not tick it again before that,
+// and the driver can sleep until then if nothing else moves. It is for animations that
+// hold still for most of their time, like the blinking cursor of a text entry, which
+// would otherwise wake the app at the frame rate of the monitor to do nothing.
+//
+// The skip ends no later than the callback says, it is not carried over a Stop, and the
+// progress of the animation keeps following the clock meanwhile. It does not reach over
+// the end of a cycle: the next one starts when the runner sees the end of this one, so a
+// longer skip would only delay it.
+func SkipFor(d time.Duration) {
+	skipFor.Store(int64(d))
+}
 
 // Runner is the main driver for animations package
 type Runner struct {
@@ -53,13 +73,34 @@ func (r *Runner) Start(a *fyne.Animation) {
 	}
 }
 
-// Running reports whether any animation is being ticked or waiting to start. The
-// desktop driver uses it to keep painting at the frame rate while something moves
-// and to sleep until the next event otherwise.
+// Running reports whether any animation is being ticked or waiting to start.
 func (r *Runner) Running() bool {
 	r.animationMutex.RLock()
 	defer r.animationMutex.RUnlock()
 	return r.runnerStarted
+}
+
+// NextTick reports whether any animation is running and, if so, when the first of them
+// has something to do. The drivers use it to keep painting at the frame rate while
+// something moves and to sleep until the next event otherwise. The zero time means that
+// an animation is due now. It must be called from the goroutine that ticks the runner.
+func (r *Runner) NextTick() (next time.Time, running bool) {
+	r.animationMutex.RLock()
+	defer r.animationMutex.RUnlock()
+
+	if !r.runnerStarted {
+		return time.Time{}, false
+	}
+	if len(r.animations) == 0 || len(r.pendingAnimations) > 0 {
+		return time.Time{}, true
+	}
+	next = r.animations[0].idleUntil
+	for _, a := range r.animations[1:] {
+		if a.idleUntil.Before(next) {
+			next = a.idleUntil
+		}
+	}
+	return next, true
 }
 
 // Stop causes an animation to stop ticking (if it was still running) and removes it from the runner.
@@ -114,7 +155,7 @@ func (r *Runner) runOneFrame() (done bool) {
 	oldList := r.animations
 	r.animationMutex.Unlock()
 	for _, a := range oldList {
-		if !a.isStopped() && r.tickAnimation(a) {
+		if !a.isStopped() && (a.isIdle() || r.tickAnimation(a)) {
 			r.nextFrameAnimations = append(r.nextFrameAnimations, a)
 		}
 	}
@@ -134,6 +175,9 @@ func (r *Runner) runOneFrame() (done bool) {
 
 // tickAnimation will process a frame of animation and return true if this should continue animating
 func (r *Runner) tickAnimation(a *anim) bool {
+	skipFor.Store(0)
+	defer a.readSkip()
+
 	duration := a.a.Duration
 	now := time.Now()
 
