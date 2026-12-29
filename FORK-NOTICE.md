@@ -2,9 +2,9 @@
 
 This repository contains a downstream modification of
 [Fyne v2.8.5](https://github.com/fyne-io/fyne/tree/v2.8.5). This document describes
-source version `v2.8.5-sytue.5` and what follows it on this branch. Published versions are listed in
+source version `v2.8.5-sytue.6`. Published versions are listed in
 [Tags](https://github.com/thinkddr/fyne/tags); the prior release is
-[v2.8.5-sytue.4](https://github.com/thinkddr/fyne/tree/v2.8.5-sytue.4).
+[v2.8.5-sytue.5](https://github.com/thinkddr/fyne/tree/v2.8.5-sytue.5).
 It preserves the canonical Go module path `fyne.io/fyne/v2` and the upstream
 API, with the dependency security updates described below.
 
@@ -24,7 +24,7 @@ required by LICENSE. Fyne.io and its contributors do not endorse this independen
 downstream release. General upstream documentation is preserved in
 [UPSTREAM-README.md](UPSTREAM-README.md).
 
-## Pens, exact density and recent devices (after v2.8.5-sytue.5)
+## Pens, exact density and recent devices in v2.8.5-sytue.6
 
 - **Pens** (`driver/mobile/pen.go`). An object that implements `mobile.PenTarget` gets the
   strokes of an Apple Pencil, an S Pen, an M-Pencil or a USI pen: where the tip is, its
