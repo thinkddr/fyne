@@ -57,14 +57,14 @@ type (
 	Uniform gl.Uniform
 )
 
-// maxInitFailures is how many times in a row the shaders may fail to build before Init
-// gives up. A failure is nearly always transient on mobile (iOS moving to the background
-// or tearing the context down mid-Init): the next foreground paint retries. Only one
-// that keeps happening is a real fault, and only that one stops the app.
+// maxInitFailures is how many times in a row the shaders may fail to build before the
+// painter gives up. A failure is nearly always transient on mobile (iOS moving to the
+// background or tearing the context down mid-frame): the next foreground paint retries.
+// Only one that keeps happening is a real fault, and only that one stops the app.
 const maxInitFailures = 3
 
 var (
-	compiled          []programState // avoid multiple compilations with the re-used mobile GUI context
+	compiled          *programSet // avoid multiple compilations with the re-used mobile GUI context
 	initFailures      int
 	noBuffer          = Buffer{}
 	noProgram         = Program{}
@@ -78,52 +78,6 @@ func (p *painter) glctx() gl.Context {
 
 func resetCompiledPrograms() {
 	compiled = nil
-}
-
-// clearGLErrors reads the error flags GL keeps until they are read. The loop is bounded:
-// a lost context can report an error forever.
-func clearGLErrors(ctx context) {
-	for range 8 {
-		if ctx.GetError() == 0 {
-			return
-		}
-	}
-}
-
-func (p *painter) tryCompileMobilePrograms() ([]programState, error) {
-	specs := []struct {
-		name    string
-		bufSize int
-	}{
-		{"simple_es", 20},
-		{"blur_es", 20},
-		{"line_es", 24},
-		{"rectangle_es", 16},
-		{"round_rectangle_es", 16},
-		{"polygon_es", 16},
-		{"arc_es", 16},
-		{"bezier_curve_es", 16},
-		{"arbitrary_polygon_es", 16},
-		{"ellipse_es", 16},
-	}
-	progs := make([]programState, len(specs))
-	for i, spec := range specs {
-		vertexSrc, fragmentSrc := shaderSourceNamed(spec.name)
-		if vertexSrc == nil {
-			panic("shader not found: " + spec.name)
-		}
-		ref, err := p.createProgramFromSource(vertexSrc, fragmentSrc)
-		if err != nil {
-			return nil, err
-		}
-		progs[i] = programState{
-			ref:        ref,
-			buff:       p.createBuffer(spec.bufSize),
-			uniforms:   make(map[string]*uniformState),
-			attributes: make(map[string]Attribute),
-		}
-	}
-	return progs, nil
 }
 
 func (p *painter) Init() {
@@ -140,42 +94,44 @@ func (p *painter) Init() {
 	}
 	p.blurSnapTexValid = false   // reset on context recreation; old texture IDs are no longer valid
 	p.blurKernelTexValid = false // kernel texture must also be re-created
-	// Release builds never read GL errors (logError), so one left over from earlier
-	// calls on this context would make the link check below fail a good program.
-	clearGLErrors(p.ctx)
 	p.glctx().Disable(gl.DepthTest)
 	p.glctx().Enable(gl.Blend)
 	if compiled == nil {
-		progs, err := p.tryCompileMobilePrograms()
-		if err != nil {
-			// If iOS entered background mid-Init, GL calls return 0; abort cleanly
-			// so the next foreground paint retries Init instead of panicking.
-			backgrounded := p.ctx.GetInteger(maxTextureSizeParam) == 0
-			p.ctx = nil
-			if backgrounded {
-				return
-			}
-			initFailures++
-			if initFailures >= maxInitFailures {
-				panic(err)
-			}
-			log.Println("Fyne: the GL shaders failed to build, retrying on the next frame:", err)
-			return
-		}
-		compiled = progs
+		compiled = new(programSet)
+	}
+	p.programs = compiled
+	// Text and images need this one, so build it now: if the context is not usable yet,
+	// abort cleanly and let the next foreground paint retry Init.
+	if _, ok := p.useProgram(programSimple); !ok {
+		p.ctx = nil
+		p.programs = nil
+	}
+}
+
+// programBuilt reports whether a program that was built without errors can be kept. It
+// cannot when iOS moved to the background after the link: its buffer was never created.
+func (p *painter) programBuilt() bool {
+	if p.ctx.GetInteger(maxTextureSizeParam) == 0 {
+		return false
 	}
 	initFailures = 0
+	return true
+}
 
-	p.program = compiled[0]
-	p.blurProgram = compiled[1]
-	p.lineProgram = compiled[2]
-	p.rectangleProgram = compiled[3]
-	p.roundRectangleProgram = compiled[4]
-	p.polygonProgram = compiled[5]
-	p.arcProgram = compiled[6]
-	p.bezierCurveProgram = compiled[7]
-	p.arbitraryPolygonProgram = compiled[8]
-	p.ellipseProgram = compiled[9]
+// programFailed takes note of a program that could not be built. The frame goes on
+// without what it draws, and the next one tries again.
+func (p *painter) programFailed(err error) {
+	if p.ctx.GetInteger(maxTextureSizeParam) == 0 {
+		return // iOS is moving to the background, where GL calls return 0. Coming back repaints.
+	}
+	initFailures++
+	if initFailures >= maxInitFailures {
+		panic(err)
+	}
+	log.Println("Fyne: a GL shader failed to build, retrying on the next frame:", err)
+	if c, ok := p.canvas.(interface{ SetDirty() }); ok {
+		c.SetDirty()
+	}
 }
 
 type mobileContext struct {

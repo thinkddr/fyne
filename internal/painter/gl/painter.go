@@ -50,53 +50,35 @@ func NewPainter(c fyne.Canvas, ctx driver.WithContext) Painter {
 }
 
 type painter struct {
-	canvas                  fyne.Canvas
-	ctx                     context
-	contextProvider         driver.WithContext
-	program                 programState
-	blurProgram             programState
-	lineProgram             programState
-	rectangleProgram        programState
-	roundRectangleProgram   programState
-	polygonProgram          programState
-	arcProgram              programState
-	bezierCurveProgram      programState
-	arbitraryPolygonProgram programState
-	ellipseProgram          programState
-	shaderPrograms          map[string]*shaderState // lazily compiled programs for user shaders, keyed by Shader.Name
-	texScale                float32
-	pixScale                float32 // pre-calculate scale*texScale for each draw
-	blurSnapTex             Texture // cached texture for GPU-side blur snapshot
-	blurSnapTexValid        bool    // whether blurSnapTex has been allocated
-	blurSnapW, blurSnapH    int     // size of blurSnapTex in pixels
-	blurKernelTex           Texture // cached 1D kernel texture on GPU
-	blurKernelTexValid      bool    // whether blurKernelTex has been allocated
-	blurKernelRadius        float32 // radius the current kernel texture was built for
-	fbHeight                int     // current framebuffer height in pixels
-	maxTextureSize          int
-	clippedTextTextures     map[*canvas.Text]clippedTextTexture
-	viewportOffsetY         int // y of the viewport within the framebuffer (GL origin)
+	canvas               fyne.Canvas
+	ctx                  context
+	contextProvider      driver.WithContext
+	programs             *programSet             // nil until Init, then built as they are needed
+	shaderPrograms       map[string]*shaderState // lazily compiled programs for user shaders, keyed by Shader.Name
+	texScale             float32
+	pixScale             float32 // pre-calculate scale*texScale for each draw
+	blurSnapTex          Texture // cached texture for GPU-side blur snapshot
+	blurSnapTexValid     bool    // whether blurSnapTex has been allocated
+	blurSnapW, blurSnapH int     // size of blurSnapTex in pixels
+	blurKernelTex        Texture // cached 1D kernel texture on GPU
+	blurKernelTexValid   bool    // whether blurKernelTex has been allocated
+	blurKernelRadius     float32 // radius the current kernel texture was built for
+	fbHeight             int     // current framebuffer height in pixels
+	maxTextureSize       int
+	clippedTextTextures  map[*canvas.Text]clippedTextTexture
+	viewportOffsetY      int // y of the viewport within the framebuffer (GL origin)
 }
 
 // Declare conformity to Painter interface
 var _ Painter = (*painter)(nil)
 
 func (p *painter) IsInitialized() bool {
-	return p.ctx != nil && p.program.uniforms != nil
+	return p.ctx != nil && p.programs != nil
 }
 
 func (p *painter) ResetContext() {
 	p.ctx = nil
-	p.program = programState{}
-	p.blurProgram = programState{}
-	p.lineProgram = programState{}
-	p.rectangleProgram = programState{}
-	p.roundRectangleProgram = programState{}
-	p.polygonProgram = programState{}
-	p.arcProgram = programState{}
-	p.bezierCurveProgram = programState{}
-	p.arbitraryPolygonProgram = programState{}
-	p.ellipseProgram = programState{}
+	p.programs = nil
 	p.shaderPrograms = nil
 	p.blurSnapTex = noTexture
 	p.blurSnapTexValid = false
@@ -288,27 +270,14 @@ func (p *painter) compileShader(source string, shaderType uint32) (Shader, error
 	return shader, nil
 }
 
-func (p *painter) createProgram(shaderFilename string) Program {
-	// Why a switch over a filename?
-	// Because this allows for a minimal change, once we reach Go 1.16 and use go:embed instead of
-	// fyne bundle.
-	vertexSrc, fragmentSrc := shaderSourceNamed(shaderFilename)
-	if vertexSrc == nil {
-		panic("shader not found: " + shaderFilename)
-	}
-
-	prog, err := p.createProgramFromSource(vertexSrc, fragmentSrc)
-	if err != nil {
-		panic(err)
-	}
-
-	return prog
-}
-
 // createProgramFromSource compiles and links the given vertex and fragment shader sources
-// into a program. Unlike createProgram it returns an error rather than panicking, so it is
-// safe to use with application supplied shader source that may fail to compile.
+// into a program. It returns an error rather than panicking, so it is safe to use with
+// application supplied shader source that may fail to compile.
 func (p *painter) createProgramFromSource(vertexSrc, fragmentSrc []byte) (Program, error) {
+	// Release builds never read GL errors (logError), so one left over from earlier
+	// drawing would make the check at the end fail a good program.
+	clearGLErrors(p.ctx)
+
 	vertShader, err := p.compileShader(string(vertexSrc), vertexShader)
 	if err != nil {
 		return noProgram, err

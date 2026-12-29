@@ -8,6 +8,9 @@ import (
 	"fyne.io/fyne/v2/canvas"
 )
 
+// shaderSuffix ends the names of the shaders of this build target.
+const shaderSuffix = "_es"
+
 var (
 	//go:embed shaders/blur_es.frag
 	shaderBluresFrag []byte

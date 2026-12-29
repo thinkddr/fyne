@@ -109,20 +109,23 @@ func (p *painter) drawBlur(b *canvas.Blur, pos fyne.Position, frame fyne.Size) {
 	points[4], points[9] = points[9], points[4]
 	points[14], points[19] = points[19], points[14]
 
-	p.ctx.UseProgram(p.blurProgram.ref)
-	p.updateBuffer(p.blurProgram.buff, points)
-	p.UpdateVertexArray(p.blurProgram, "vert", 3, 5, 0)
-	p.UpdateVertexArray(p.blurProgram, "vertTexCoord", 2, 5, 3)
+	program, ok := p.useProgram(programBlur)
+	if !ok {
+		return
+	}
+	p.updateBuffer(program.buff, points)
+	p.UpdateVertexArray(program, "vert", 3, 5, 0)
+	p.UpdateVertexArray(program, "vertTexCoord", 2, 5, 3)
 
 	p.ctx.BlendFunc(one, oneMinusSrcAlpha)
 	p.logError()
 
 	cornerRadius := fyne.Min(paint.GetMaximumRadius(b.Size()), b.CornerRadius)
-	p.SetUniform1f(p.blurProgram, "cornerRadius", roundToPixel(cornerRadius*p.pixScale, 1.0))
-	p.SetUniform2f(p.blurProgram, "size", float32(bw), float32(bh))
+	p.SetUniform1f(program, "cornerRadius", roundToPixel(cornerRadius*p.pixScale, 1.0))
+	p.SetUniform2f(program, "size", float32(bw), float32(bh))
 
-	p.SetUniform1f(p.blurProgram, "radius", kernelRadius)
-	p.SetUniform1f(p.blurProgram, "sampleScale", sampleScale)
+	p.SetUniform1f(program, "radius", kernelRadius)
+	p.SetUniform1f(program, "sampleScale", sampleScale)
 
 	// Bind kernel texture to unit 1.
 	p.ctx.ActiveTexture(texture1)
@@ -133,13 +136,13 @@ func (p *painter) drawBlur(b *canvas.Blur, pos fyne.Position, frame fyne.Size) {
 	p.ctx.BindTexture(texture2D, p.blurSnapTex)
 
 	// Set sampler uniforms.
-	p.SetUniform1i(p.blurProgram, "tex", 0)
-	p.SetUniform1i(p.blurProgram, "kernelTex", 1)
+	p.SetUniform1i(program, "tex", 0)
+	p.SetUniform1i(program, "kernelTex", 1)
 
 	// Horizontal Blur
 	// Draw horizontal blur over the background. Use gl: one, gl: zero to replace the screen content.
 	p.ctx.BlendFunc(one, zero)
-	p.SetUniform2f(p.blurProgram, "direction", 1.0/float32(bw), 0.0)
+	p.SetUniform2f(program, "direction", 1.0/float32(bw), 0.0)
 
 	p.ctx.DrawArrays(triangleStrip, 0, 4)
 
@@ -150,7 +153,7 @@ func (p *painter) drawBlur(b *canvas.Blur, pos fyne.Position, frame fyne.Size) {
 	// Draw vertical blur using the horizontally-blurred texture.
 	// Use one, zero since it replaces the exact same rect we just copied from.
 	p.ctx.BlendFunc(one, zero)
-	p.SetUniform2f(p.blurProgram, "direction", 0.0, 1.0/float32(bh))
+	p.SetUniform2f(program, "direction", 0.0, 1.0/float32(bh))
 
 	p.ctx.DrawArrays(triangleStrip, 0, 4)
 	p.logError()
@@ -158,11 +161,13 @@ func (p *painter) drawBlur(b *canvas.Blur, pos fyne.Position, frame fyne.Size) {
 
 func (p *painter) drawCircle(circle *canvas.Circle, pos fyne.Position, frame fyne.Size) {
 	radius := paint.GetMaximumRadius(circle.Size())
-	program := p.roundRectangleProgram
 
 	// Vertex: BEG
 	bounds, points := p.vecSquareCoords(pos, circle, frame, circle.Shadow)
-	p.ctx.UseProgram(program.ref)
+	program, ok := p.useProgram(programRoundRectangle)
+	if !ok {
+		return
+	}
 	p.updateBuffer(program.buff, points)
 	p.UpdateVertexArray(program, "vert", 2, 4, 0)
 	p.UpdateVertexArray(program, "normal", 2, 4, 2)
@@ -233,20 +238,23 @@ func (p *painter) drawLine(line *canvas.Line, pos fyne.Position, frame fyne.Size
 		return
 	}
 	points, halfWidth, feather := p.lineCoords(pos, line.Position1, line.Position2, line.StrokeWidth, 0.5, frame)
-	p.ctx.UseProgram(p.lineProgram.ref)
-	p.updateBuffer(p.lineProgram.buff, points)
-	p.UpdateVertexArray(p.lineProgram, "vert", 2, 4, 0)
-	p.UpdateVertexArray(p.lineProgram, "normal", 2, 4, 2)
+	program, ok := p.useProgram(programLine)
+	if !ok {
+		return
+	}
+	p.updateBuffer(program.buff, points)
+	p.UpdateVertexArray(program, "vert", 2, 4, 0)
+	p.UpdateVertexArray(program, "normal", 2, 4, 2)
 
 	p.ctx.BlendFunc(srcAlpha, oneMinusSrcAlpha)
 	p.logError()
 
 	r, g, b, a := getFragmentColor(line.StrokeColor)
-	p.SetUniform4f(p.lineProgram, "color", r, g, b, a)
+	p.SetUniform4f(program, "color", r, g, b, a)
 
-	p.SetUniform1f(p.lineProgram, "lineWidth", halfWidth)
+	p.SetUniform1f(program, "lineWidth", halfWidth)
 
-	p.SetUniform1f(p.lineProgram, "feather", feather)
+	p.SetUniform1f(program, "feather", feather)
 
 	p.ctx.DrawArrays(triangles, 0, 6)
 	p.logError()
@@ -259,8 +267,10 @@ func (p *painter) drawBezierCurve(bezierCurve *canvas.BezierCurve, pos fyne.Posi
 
 	// Vertex: BEG
 	bounds, points := p.vecRectCoords(pos, bezierCurve, frame, 0.0, canvas.Shadow{})
-	program := p.bezierCurveProgram
-	p.ctx.UseProgram(program.ref)
+	program, ok := p.useProgram(programBezierCurve)
+	if !ok {
+		return
+	}
 	p.updateBuffer(program.buff, points)
 	p.UpdateVertexArray(program, "vert", 2, 4, 0)
 	p.UpdateVertexArray(program, "normal", 2, 4, 2)
@@ -324,8 +334,10 @@ func (p *painter) drawArbitraryPolygon(polygon *canvas.ArbitraryPolygon, pos fyn
 
 	// Vertex: BEG
 	bounds, points := p.vecRectCoords(pos, polygon, frame, 0.0, canvas.Shadow{})
-	program := p.arbitraryPolygonProgram
-	p.ctx.UseProgram(program.ref)
+	program, ok := p.useProgram(programArbitraryPolygon)
+	if !ok {
+		return
+	}
 	p.updateBuffer(program.buff, points)
 	p.UpdateVertexArray(program, "vert", 2, 4, 0)
 	p.UpdateVertexArray(program, "normal", 2, 4, 2)
@@ -460,13 +472,8 @@ func (p *painter) shaderProgram(shader *canvas.Shader) (*shaderState, bool) {
 	}
 
 	state := &shaderState{
-		program: programState{
-			ref:        ref,
-			buff:       p.createBuffer(16),
-			uniforms:   make(map[string]*uniformState),
-			attributes: make(map[string]Attribute),
-		},
-		valid: true,
+		program: p.newProgramState(ref, 16),
+		valid:   true,
 	}
 	p.shaderPrograms[shader.Name] = state
 	return state, true
@@ -565,16 +572,17 @@ func (p *painter) drawOblong(obj fyne.CanvasObject, fill, stroke color.Color, st
 	}
 
 	roundedCorners := topRightRadius != 0 || topLeftRadius != 0 || bottomRightRadius != 0 || bottomLeftRadius != 0
-	var program programState
+	id := programRectangle
 	if roundedCorners {
-		program = p.roundRectangleProgram
-	} else {
-		program = p.rectangleProgram
+		id = programRoundRectangle
 	}
 
 	// Vertex: BEG
 	bounds, points := p.vecRectCoords(pos, obj, frame, aspect, shadow)
-	p.ctx.UseProgram(program.ref)
+	program, ok := p.useProgram(id)
+	if !ok {
+		return
+	}
 	p.updateBuffer(program.buff, points)
 	p.UpdateVertexArray(program, "vert", 2, 4, 0)
 	p.UpdateVertexArray(program, "normal", 2, 4, 2)
@@ -661,8 +669,10 @@ func (p *painter) drawPolygon(polygon *canvas.RegularPolygon, pos fyne.Position,
 
 	// Vertex: BEG
 	bounds, points := p.vecRectCoords(pos, polygon, frame, 0.0, canvas.Shadow{})
-	program := p.polygonProgram
-	p.ctx.UseProgram(program.ref)
+	program, ok := p.useProgram(programPolygon)
+	if !ok {
+		return
+	}
 	p.updateBuffer(program.buff, points)
 	p.UpdateVertexArray(program, "vert", 2, 4, 0)
 	p.UpdateVertexArray(program, "normal", 2, 4, 2)
@@ -719,8 +729,10 @@ func (p *painter) drawArc(arc *canvas.Arc, pos fyne.Position, frame fyne.Size) {
 
 	// Vertex: BEG
 	bounds, points := p.vecRectCoords(pos, arc, frame, 0.0, canvas.Shadow{})
-	program := p.arcProgram
-	p.ctx.UseProgram(program.ref)
+	program, ok := p.useProgram(programArc)
+	if !ok {
+		return
+	}
 	p.updateBuffer(program.buff, points)
 	p.UpdateVertexArray(program, "vert", 2, 4, 0)
 	p.UpdateVertexArray(program, "normal", 2, 4, 2)
@@ -779,7 +791,6 @@ func (p *painter) drawEllipse(ellipse *canvas.Ellipse, pos fyne.Position, frame 
 	size := ellipse.Size()
 	radiusX := size.Width / 2
 	radiusY := size.Height / 2
-	program := p.ellipseProgram
 
 	// when rotated, the ellipse needs more space
 	// add half the difference between width and height as padding
@@ -795,7 +806,10 @@ func (p *painter) drawEllipse(ellipse *canvas.Ellipse, pos fyne.Position, frame 
 
 	// Vertex: BEG
 	bounds, points := p.vecRectCoordsWithPad(pos, ellipse, frame, -xPad, -yPad, ellipse.Shadow)
-	p.ctx.UseProgram(program.ref)
+	program, ok := p.useProgram(programEllipse)
+	if !ok {
+		return
+	}
 	p.updateBuffer(program.buff, points)
 	p.UpdateVertexArray(program, "vert", 2, 4, 0)
 	p.UpdateVertexArray(program, "normal", 2, 4, 2)
@@ -936,15 +950,18 @@ func (p *painter) drawTextureRegion(texture Texture, pos fyne.Position, size, fr
 	points, insets := p.rectCoords(size, pos, frame, canvas.ImageFillStretch, 1, 0)
 	inner, _ := rectInnerCoords(size, pos, canvas.ImageFillStretch, 1)
 
-	p.ctx.UseProgram(p.program.ref)
-	p.updateBuffer(p.program.buff, points)
-	p.UpdateVertexArray(p.program, "vert", 3, 5, 0)
-	p.UpdateVertexArray(p.program, "vertTexCoord", 2, 5, 3)
+	program, ok := p.useProgram(programSimple)
+	if !ok {
+		return
+	}
+	p.updateBuffer(program.buff, points)
+	p.UpdateVertexArray(program, "vert", 3, 5, 0)
+	p.UpdateVertexArray(program, "vertTexCoord", 2, 5, 3)
 
-	p.SetUniform1f(p.program, "cornerRadius", 0)
-	p.SetUniform2f(p.program, "size", inner.Width*p.pixScale, inner.Height*p.pixScale)
-	p.SetUniform4f(p.program, "inset", insets[0], insets[1], insets[2], insets[3])
-	p.SetUniform1f(p.program, "alpha", 1.0)
+	p.SetUniform1f(program, "cornerRadius", 0)
+	p.SetUniform2f(program, "size", inner.Width*p.pixScale, inner.Height*p.pixScale)
+	p.SetUniform4f(program, "inset", insets[0], insets[1], insets[2], insets[3])
+	p.SetUniform1f(program, "alpha", 1.0)
 
 	p.ctx.BlendFunc(one, oneMinusSrcAlpha)
 	p.logError()
@@ -979,18 +996,21 @@ func (p *painter) drawTextureWithDetails(o fyne.CanvasObject, creator func(canva
 	points, insets := p.rectCoords(size, pos, frame, fill, aspect, pad)
 	inner, _ := rectInnerCoords(size, pos, fill, aspect)
 
-	p.ctx.UseProgram(p.program.ref)
-	p.updateBuffer(p.program.buff, points)
-	p.UpdateVertexArray(p.program, "vert", 3, 5, 0)
-	p.UpdateVertexArray(p.program, "vertTexCoord", 2, 5, 3)
+	program, ok := p.useProgram(programSimple)
+	if !ok {
+		return
+	}
+	p.updateBuffer(program.buff, points)
+	p.UpdateVertexArray(program, "vert", 3, 5, 0)
+	p.UpdateVertexArray(program, "vertTexCoord", 2, 5, 3)
 
 	// Set corner radius and texture size in pixels
 	cornerRadius = fyne.Min(paint.GetMaximumRadius(size), cornerRadius)
-	p.SetUniform1f(p.program, "cornerRadius", cornerRadius*p.pixScale)
-	p.SetUniform2f(p.program, "size", inner.Width*p.pixScale, inner.Height*p.pixScale)
-	p.SetUniform4f(p.program, "inset", insets[0], insets[1], insets[2], insets[3]) // texture coordinate insets (minX, minY, maxX, maxY)
+	p.SetUniform1f(program, "cornerRadius", cornerRadius*p.pixScale)
+	p.SetUniform2f(program, "size", inner.Width*p.pixScale, inner.Height*p.pixScale)
+	p.SetUniform4f(program, "inset", insets[0], insets[1], insets[2], insets[3]) // texture coordinate insets (minX, minY, maxX, maxY)
 
-	p.SetUniform1f(p.program, "alpha", alpha)
+	p.SetUniform1f(program, "alpha", alpha)
 
 	p.ctx.BlendFunc(one, oneMinusSrcAlpha)
 	p.logError()
