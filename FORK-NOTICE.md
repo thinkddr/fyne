@@ -2,9 +2,9 @@
 
 This repository contains a downstream modification of
 [Fyne v2.8.5](https://github.com/fyne-io/fyne/tree/v2.8.5). This document describes
-source version `v2.8.5-sytue.6`. Published versions are listed in
+source version `v2.8.5-sytue.7` and what follows it. Published versions are listed in
 [Tags](https://github.com/thinkddr/fyne/tags); the prior release is
-[v2.8.5-sytue.5](https://github.com/thinkddr/fyne/tree/v2.8.5-sytue.5).
+[v2.8.5-sytue.6](https://github.com/thinkddr/fyne/tree/v2.8.5-sytue.6).
 It preserves the canonical Go module path `fyne.io/fyne/v2` and the upstream
 API, with the dependency security updates described below.
 
@@ -24,7 +24,22 @@ required by LICENSE. Fyne.io and its contributors do not endorse this independen
 downstream release. General upstream documentation is preserved in
 [UPSTREAM-README.md](UPSTREAM-README.md).
 
-## Smaller binaries (after v2.8.5-sytue.6)
+## Shader programs on demand (after v2.8.5-sytue.7)
+
+- **A GL program is built the first time something is drawn with it** (`internal/painter/gl/programs.go`).
+  All ten were compiled when a window opened, and most applications draw with four. Desktop,
+  embedded systems, web and mobile share one table of programs.
+- On mobile the texture program is still built at start, to find a context that is not usable
+  yet. A program that fails later leaves out that shape and is tried again on the next frame, and
+  one cut short by iOS moving to the background is not kept.
+- A GL error left by earlier drawing no longer fails the program built after it. It could already
+  happen to the shader of an application.
+
+Measured on Linux with the software driver of Mesa: about 9 MB less memory, and 20 ms instead of
+55 to start the painter. A driver of real hardware will differ. What is drawn is the same, pixel by
+pixel, on both desktop painters. **Not tested** on a phone, on macOS or on Windows.
+
+## Smaller binaries in v2.8.5-sytue.7
 
 - **Build tag `no_text_template`** (`lang/engine_fields.go`). Go drops the methods that an
   application never uses, but not if something may call a method by name, and `text/template`
