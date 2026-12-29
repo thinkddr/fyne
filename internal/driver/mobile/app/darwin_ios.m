@@ -20,7 +20,7 @@
 
 struct utsname sysInfo;
 
-@interface GoAppAppController : GLKViewController<UIContentContainer, GLKViewDelegate>
+@interface GoAppAppController : GLKViewController<UIContentContainer, GLKViewDelegate, UIPencilInteractionDelegate>
 - (void)updateGeometry;
 - (void)pauseRendering;
 - (void)resumeRendering;
@@ -467,8 +467,33 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 
     self.glview.enableSetNeedsDisplay = NO;
     self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(render:)];
+    [self setTouching:NO];
     self.displayLink.paused = (isBackgrounded() || [UIApplication sharedApplication].applicationState == UIApplicationStateBackground);
     [self.displayLink addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSRunLoopCommonModes];
+
+	// Double tapping an Apple Pencil.
+	UIPencilInteraction *pencil = [[[UIPencilInteraction alloc] init] autorelease];
+	pencil.delegate = self;
+	[self.view addInteraction:pencil];
+
+	// The wheel of a mouse and the two finger scroll of a trackpad: UIKit gives them to
+	// gesture recognizers only. This one takes no touches.
+	if (@available(iOS 13.4, *)) {
+		UIPanGestureRecognizer *wheel = [[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(wheelScrolled:)] autorelease];
+		wheel.allowedScrollTypesMask = UIScrollTypeMaskAll;
+		wheel.allowedTouchTypes = @[];
+		[self.view addGestureRecognizer:wheel];
+	}
+}
+
+// While something touches the screen, frames come as fast as it can show them: up to 120 Hz
+// on the iPad Pro and, with CADisableMinimumFrameDurationOnPhone in Info.plist, on the
+// iPhones with ProMotion. The rest of the time 60 are enough, and take less battery.
+- (void)setTouching:(BOOL)touching {
+	if (@available(iOS 15.0, *)) {
+		float fastest = touching ? 120 : 60;
+		self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(60, fastest, fastest);
+	}
 }
 
 - (void)pauseRendering {
@@ -598,28 +623,101 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 #define TOUCH_TYPE_END   2 // touch.TypeEnd
 #define TOUCH_TYPE_CANCEL 3 // touch.TypeCancel
 
+#define TOUCH_TOOL_FINGER 0 // touch.ToolFinger
+#define TOUCH_TOOL_PEN    1 // touch.ToolPen
+#define TOUCH_TOOL_MOUSE  3 // touch.ToolMouse
+
 static void sendTouches(int change, NSSet* touches, UIView *view) {
 	CGFloat scale = view.contentScaleFactor;
 	for (UITouch* touch in touches) {
+		if (touch.type == UITouchTypePencil) {
+			continue; // sendPencil
+		}
+		int tool = TOUCH_TOOL_FINGER;
+		if (@available(iOS 13.4, *)) {
+			if (touch.type == UITouchTypeIndirectPointer) {
+				tool = TOUCH_TOOL_MOUSE;
+			}
+		}
 		CGPoint p = [touch locationInView:view];
-		sendTouch((GoUintptr)touch, (GoUintptr)change, p.x*scale, p.y*scale);
+		sendTouch((GoUintptr)touch, (GoUintptr)change, (GoUintptr)tool, p.x*scale, p.y*scale, 0);
 	}
 }
 
+// The force of an Apple Pencil, from 0 to 1 as Safari gives it. An average touch is 1 in
+// UIKit, about a quarter of the maximum.
+static float pencilPressure(UITouch *touch) {
+	return touch.maximumPossibleForce > 0 ? touch.force / touch.maximumPossibleForce : 0;
+}
+
+// An Apple Pencil is measured up to 240 times per second, four for each touch event at
+// 60 Hz: the ones in between are the coalesced touches. The last of them is the touch.
+static void sendPencil(int change, NSSet* touches, UIEvent *event, UIView *view) {
+	CGFloat scale = view.contentScaleFactor;
+	for (UITouch* touch in touches) {
+		if (touch.type != UITouchTypePencil) {
+			continue;
+		}
+		if (change == TOUCH_TYPE_MOVE || change == TOUCH_TYPE_END) {
+			NSArray<UITouch *> *measured = [event coalescedTouchesForTouch:touch];
+			for (NSUInteger i = 0; i + 1 < measured.count; i++) {
+				CGPoint p = [measured[i] preciseLocationInView:view];
+				addTouchSample(p.x*scale, p.y*scale, pencilPressure(measured[i]));
+			}
+		}
+		CGPoint p = [touch preciseLocationInView:view];
+		sendTouch((GoUintptr)touch, (GoUintptr)change, (GoUintptr)TOUCH_TOOL_PEN, p.x*scale, p.y*scale, pencilPressure(touch));
+	}
+}
+
+// stillTouching tells whether something is on the screen after the event.
+static BOOL stillTouching(UIEvent *event) {
+	for (UITouch *touch in event.allTouches) {
+		if (touch.phase != UITouchPhaseEnded && touch.phase != UITouchPhaseCancelled) {
+			return YES;
+		}
+	}
+	return NO;
+}
+
 - (void)touchesBegan:(NSSet*)touches withEvent:(UIEvent*)event {
+	[self setTouching:YES];
+	sendPencil(TOUCH_TYPE_BEGIN, touches, event, self.view);
 	sendTouches(TOUCH_TYPE_BEGIN, touches, self.view);
 }
 
 - (void)touchesMoved:(NSSet*)touches withEvent:(UIEvent*)event {
+	sendPencil(TOUCH_TYPE_MOVE, touches, event, self.view);
 	sendTouches(TOUCH_TYPE_MOVE, touches, self.view);
 }
 
 - (void)touchesEnded:(NSSet*)touches withEvent:(UIEvent*)event {
+	[self setTouching:stillTouching(event)];
+	sendPencil(TOUCH_TYPE_END, touches, event, self.view);
 	sendTouches(TOUCH_TYPE_END, touches, self.view);
 }
 
 - (void)touchesCancelled:(NSSet*)touches withEvent:(UIEvent*)event {
-    sendTouches(TOUCH_TYPE_CANCEL, touches, self.view);
+	[self setTouching:stillTouching(event)];
+	sendPencil(TOUCH_TYPE_CANCEL, touches, event, self.view);
+	sendTouches(TOUCH_TYPE_CANCEL, touches, self.view);
+}
+
+- (void)pencilInteractionDidTap:(UIPencilInteraction *)interaction {
+	if (UIPencilInteraction.preferredTapAction != UIPencilPreferredActionIgnore) {
+		pencilDoubleTapped();
+	}
+}
+
+- (void)wheelScrolled:(UIPanGestureRecognizer *)wheel {
+	if (wheel.state != UIGestureRecognizerStateBegan && wheel.state != UIGestureRecognizerStateChanged) {
+		return;
+	}
+	CGFloat scale = self.view.contentScaleFactor;
+	CGPoint at = [wheel locationInView:self.view];
+	CGPoint moved = [wheel translationInView:self.view];
+	[wheel setTranslation:CGPointZero inView:self.view];
+	wheelScrolled(at.x*scale, at.y*scale, moved.x, moved.y);
 }
 
 - (void) traitCollectionDidChange: (UITraitCollection *) previousTraitCollection {

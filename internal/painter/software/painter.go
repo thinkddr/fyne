@@ -5,7 +5,9 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/internal"
 	"fyne.io/fyne/v2/internal/driver"
+	"fyne.io/fyne/v2/internal/painter"
 	"fyne.io/fyne/v2/internal/scale"
 )
 
@@ -24,7 +26,19 @@ func (*Painter) Paint(c fyne.Canvas) image.Image {
 	bounds := image.Rect(0, 0, scale.ToScreenCoordinate(c, c.Size().Width), scale.ToScreenCoordinate(c, c.Size().Height))
 	base := image.NewNRGBA(bounds)
 
+	var bleed *painter.EdgeBleed
+	if e, ok := c.(interface{ EdgeBleed() bool }); ok && e.EdgeBleed() {
+		bleed = painter.NewEdgeBleed(c)
+	}
+
 	paint := func(obj fyne.CanvasObject, pos, clipPos fyne.Position, clipSize fyne.Size) bool {
+		if rect, ok := obj.(*canvas.Rectangle); ok && bleed != nil {
+			var all *internal.ClipItem
+			if wide, widePos, clip := bleed.Prolong(rect, pos, all.Intersect(clipPos, clipSize)); wide != nil {
+				obj, pos = wide, widePos
+				clipPos, clipSize = clip.Rect()
+			}
+		}
 		w := fyne.Min(clipPos.X+clipSize.Width, c.Size().Width)
 		h := fyne.Min(clipPos.Y+clipSize.Height, c.Size().Height)
 		clip := image.Rect(
@@ -52,6 +66,8 @@ func (*Painter) Paint(c fyne.Canvas) image.Image {
 			drawRaster(c, o, pos, base, clip)
 		case *canvas.Rectangle:
 			drawRectangle(c, o, pos, base, clip)
+		case *painter.WideRectangle:
+			drawWideRectangle(c, o, pos, base, clip)
 		case *canvas.Blur:
 			drawBlur(c, o, pos, base, clip)
 		case *canvas.Arc:

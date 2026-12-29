@@ -11,9 +11,15 @@ import (
 // until the next event otherwise. idleWakeInterval bounds that sleep so that the
 // housekeeping that runs with each frame (texture and cache expiry) still happens on an
 // idle window.
+//
+// While something touches the screen, frames may follow each other twice as fast: a line
+// that a pen draws or a list that a finger drags trails half as far behind on a 120 Hz
+// screen. On a slower one the driver of the screen paces them, because each frame waits
+// for the previous one to be shown.
 const (
-	frameInterval    = time.Second / 60
-	idleWakeInterval = time.Second
+	frameInterval      = time.Second / 60
+	touchFrameInterval = time.Second / 120
+	idleWakeInterval   = time.Second
 )
 
 // frameClock tells the main loop when to ask for the next frame. It replaces a 60 Hz
@@ -23,6 +29,9 @@ type frameClock struct {
 	timer   *time.Timer
 	due     time.Time // earliest time of the next frame
 	running bool      // the window is visible
+
+	// touching is that a pen or a finger is on the screen.
+	touching bool
 
 	// sleeping is set while the loop waits, so that a goroutine that marks the canvas
 	// dirty only sends to woken when there is a loop to wake.
@@ -48,10 +57,19 @@ func (f *frameClock) stop() {
 // after the time at which this one was due, not after the time at which the loop got to
 // it, so that the small delays of each frame do not add up to a lower frame rate.
 func (f *frameClock) sent(now time.Time) {
-	f.due = f.due.Add(frameInterval)
-	if f.due.Before(now) || f.due.Sub(now) > frameInterval {
-		f.due = now.Add(frameInterval)
+	interval := f.interval()
+	f.due = f.due.Add(interval)
+	if f.due.Before(now) || f.due.Sub(now) > interval {
+		f.due = now.Add(interval)
 	}
+}
+
+// interval is the shortest time between two frames.
+func (f *frameClock) interval() time.Duration {
+	if f.touching {
+		return touchFrameInterval
+	}
+	return frameInterval
 }
 
 // wake interrupts the wait of the loop. Safe to call from any goroutine and cheap when

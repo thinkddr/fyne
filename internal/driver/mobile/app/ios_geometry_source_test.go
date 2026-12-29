@@ -79,6 +79,37 @@ func TestIOSGeometryUsesTheAttachedView(t *testing.T) {
 	}
 }
 
+// An Apple Pencil comes with its pressure and with every position that was measured, and
+// not a second time as a finger.
+func TestIOSPencilIsNotAFinger(t *testing.T) {
+	text := string(iosGeometrySource(t, "darwin_ios.m"))
+	fingers := sourceSection(t, text, "static void sendTouches(", "\n}\n")
+	if !strings.Contains(fingers, "if (touch.type == UITouchTypePencil) {\n\t\t\tcontinue;") {
+		t.Error("a pencil is also sent as a finger")
+	}
+	pencil := sourceSection(t, text, "static void sendPencil(", "\n}\n")
+	for _, required := range []string{
+		"coalescedTouchesForTouch:touch", "i + 1 < measured.count", "preciseLocationInView:view", "TOUCH_TOOL_PEN",
+	} {
+		if !strings.Contains(pencil, required) {
+			t.Errorf("the pencil is missing %q", required)
+		}
+	}
+	for change, handler := range map[string]string{
+		"BEGIN": "touchesBegan", "MOVE": "touchesMoved", "END": "touchesEnded", "CANCEL": "touchesCancelled",
+	} {
+		body := sourceSection(t, text, "- (void)"+handler+":", "\n}\n")
+		for _, required := range []string{
+			"sendPencil(TOUCH_TYPE_" + change + ", touches, event, self.view)",
+			"sendTouches(TOUCH_TYPE_" + change + ", touches, self.view)",
+		} {
+			if !strings.Contains(body, required) {
+				t.Errorf("%s does not call %q", handler, required)
+			}
+		}
+	}
+}
+
 func TestIOSConfigDoesNotRotateAlreadyOrientedPixels(t *testing.T) {
 	source, err := parser.ParseFile(token.NewFileSet(), "darwin_ios.go", iosGeometrySource(t, "darwin_ios.go"), 0)
 	if err != nil {

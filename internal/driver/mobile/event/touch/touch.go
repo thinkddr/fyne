@@ -29,7 +29,47 @@ type Event struct {
 
 	// Type is the touch type.
 	Type Type
+
+	// Tool is what touches the screen.
+	Tool Tool
+
+	// Pressure is how hard a pen presses, from 0 to 1, or 0 if it does not say.
+	Pressure float32
+
+	// Button is true while the button on the side of a pen is held.
+	Button bool
+
+	// Earlier are the positions that a pen went through since its previous event,
+	// oldest first: screens measure a pen more often than they report it.
+	Earlier []Sample
 }
+
+// Sample is a position that a pen went through, in pixels, and its pressure there.
+type Sample struct {
+	X, Y, Pressure float32
+}
+
+// Tool is what touches the screen.
+type Tool byte
+
+const (
+	// ToolFinger is a finger, or anything that the system does not tell apart.
+	ToolFinger Tool = iota
+	// ToolPen is the tip of a stylus.
+	ToolPen
+	// ToolEraser is the other end of a stylus.
+	ToolEraser
+	// ToolMouse is the pointer of a mouse or a trackpad, with its button pressed.
+	ToolMouse
+)
+
+// IsPen reports whether it is a stylus, by either end.
+func (t Tool) IsPen() bool {
+	return t == ToolPen || t == ToolEraser
+}
+
+// PenTapEvent is a double tap on the body of a pen, which asks for another tool.
+type PenTapEvent struct{}
 
 // Sequence identifies a sequence of touch events.
 type Sequence int64

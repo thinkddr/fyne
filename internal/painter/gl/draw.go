@@ -414,6 +414,9 @@ func (p *painter) drawObject(o fyne.CanvasObject, pos fyne.Position, frame fyne.
 		p.drawRaster(obj, pos, frame)
 	case *canvas.Rectangle:
 		p.drawRectangle(obj, pos, frame)
+	case *paint.WideRectangle:
+		topRight, topLeft, bottomRight, bottomLeft := paint.CornerRadii(obj.Rectangle)
+		p.drawOblong(obj, obj.FillColor, obj.StrokeColor, obj.StrokeWidth, topRight, topLeft, bottomRight, bottomLeft, 0, canvas.Shadow{}, pos, frame)
 	case *canvas.Text:
 		p.drawText(obj, pos, frame, clip)
 	case *canvas.LinearGradient:

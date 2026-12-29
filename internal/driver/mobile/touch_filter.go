@@ -226,7 +226,7 @@ func (c *canvas) tapCancel(pos fyne.Position, tapID int) {
 	if touched := c.touched[tapID]; touched != nil {
 		relative := pos
 		if object, ok := touched.(fyne.CanvasObject); ok {
-			absolute := intdriver.AbsolutePositionForObject(object, []fyne.CanvasObject{c.Overlays().Top(), c.menu, c.windowHead, c.content})
+			absolute := intdriver.AbsolutePositionForObject(object, c.touchRoots())
 			relative = pos.Subtract(absolute)
 		}
 		touched.TouchCancel(&mobile.TouchEvent{PointEvent: fyne.PointEvent{Position: relative, AbsolutePosition: pos}, ID: tapID})

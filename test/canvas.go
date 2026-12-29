@@ -54,6 +54,19 @@ type canvas struct {
 	hovered desktop.Hoverable
 }
 
+// SetInteractiveInsets lays the window out as a phone whose system keeps that much space
+// at each edge. A test reaches it with an interface assertion on Window.Canvas.
+func (c *canvas) SetInteractiveInsets(left, top, right, bottom float32) {
+	c.WindowlessCanvas.(interface {
+		SetInteractiveInsets(left, top, right, bottom float32)
+	}).SetInteractiveInsets(left, top, right, bottom)
+}
+
+// SetEdgeBleed paints as a phone does with mobile.EdgeBleedCanvas.
+func (c *canvas) SetEdgeBleed(on bool) {
+	c.WindowlessCanvas.(interface{ SetEdgeBleed(bool) }).SetEdgeBleed(on)
+}
+
 // Capture runs first what other goroutines queued with fyne.Do, as a real frame would.
 func (c *canvas) Capture() image.Image {
 	synchronise()
