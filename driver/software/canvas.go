@@ -73,10 +73,15 @@ type canvas struct {
 	resized bool
 	scale   float32
 
-	content     fyne.CanvasObject
-	overlays    internal.OverlayStack
-	focusMgr    *app.FocusManager
-	padded      bool
+	content  fyne.CanvasObject
+	overlays internal.OverlayStack
+	focusMgr *app.FocusManager
+	padded   bool
+
+	// What the system keeps for itself at each edge, as a phone driver has it.
+	insetTopLeft     fyne.Position
+	insetBottomRight fyne.Size
+
 	transparent bool
 
 	onTypedRune func(rune)
@@ -127,7 +132,25 @@ func (c *canvas) Focused() fyne.Focusable {
 }
 
 func (c *canvas) InteractiveArea() (fyne.Position, fyne.Size) {
-	return fyne.NewPos(0, 0), c.Size()
+	c.propertyLock.RLock()
+	defer c.propertyLock.RUnlock()
+
+	used := c.insetBottomRight.AddWidthHeight(c.insetTopLeft.X, c.insetTopLeft.Y)
+	return c.insetTopLeft, c.size.Subtract(used)
+}
+
+// SetInteractiveInsets makes the canvas behave like that of a phone whose system keeps
+// some space at the edges: a camera, a status bar, the home indicator. The content and
+// the overlays are laid out inside of what remains, which is what InteractiveArea reports.
+//
+// It is not a part of WindowlessCanvas: a test asks for it with an interface of its own.
+func (c *canvas) SetInteractiveInsets(left, top, right, bottom float32) {
+	c.propertyLock.Lock()
+	c.insetTopLeft = fyne.NewPos(left, top)
+	c.insetBottomRight = fyne.NewSize(right, bottom)
+	c.propertyLock.Unlock()
+
+	c.doResize(c.Size())
 }
 
 func (c *canvas) OnTypedKey() func(*fyne.KeyEvent) {
@@ -264,11 +287,11 @@ func (c *canvas) doResize(size fyne.Size) {
 
 	if padded {
 		padding := theme.Padding()
-		content.Resize(size.Subtract(fyne.NewSquareSize(padding * 2)))
-		content.Move(fyne.NewSquareOffsetPos(padding))
+		content.Resize(fullSize.Subtract(fyne.NewSquareSize(padding * 2)))
+		content.Move(fullPos.Add(fyne.NewSquareOffsetPos(padding)))
 	} else {
-		content.Resize(size)
-		content.Move(fyne.NewPos(0, 0))
+		content.Resize(fullSize)
+		content.Move(fullPos)
 	}
 }
 

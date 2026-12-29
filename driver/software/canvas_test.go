@@ -5,8 +5,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/driver/software"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -30,11 +32,43 @@ func Test_canvas_Capture(t *testing.T) {
 
 func Test_canvas_InteractiveArea(t *testing.T) {
 	c := software.NewCanvas()
-	// TODO a custom interactive area that does not break other tests (overlays restrict to the space)
 	c.Resize(fyne.NewSize(600, 400))
 	pos, size := c.InteractiveArea()
 	assert.Equal(t, fyne.NewPos(0, 0), pos)
 	assert.Equal(t, fyne.NewSize(600, 400), size)
+}
+
+func Test_canvas_SetInteractiveInsets(t *testing.T) {
+	content, overlay := canvas.NewRectangle(color.Black), canvas.NewRectangle(color.Black)
+	c := software.NewCanvas()
+	c.SetPadded(false)
+	c.SetContent(content)
+	c.Resize(fyne.NewSize(678, 466))
+	c.Overlays().Add(overlay)
+
+	phone, ok := c.(interface {
+		SetInteractiveInsets(left, top, right, bottom float32)
+	})
+	require.True(t, ok)
+	phone.SetInteractiveInsets(84, 10, 5, 34)
+
+	pos, size := c.InteractiveArea()
+	assert.Equal(t, fyne.NewPos(84, 10), pos)
+	assert.Equal(t, fyne.NewSize(589, 422), size)
+	assert.Equal(t, fyne.NewSize(678, 466), c.Size())
+	for _, o := range []fyne.CanvasObject{content, overlay} {
+		assert.Equal(t, pos, o.Position())
+		assert.Equal(t, size, o.Size())
+	}
+
+	c.Resize(fyne.NewSize(466, 678)) // turning it keeps them until the system says otherwise
+	assert.Equal(t, fyne.NewSize(377, 634), content.Size())
+	c.SetPadded(true)
+	assert.Equal(t, pos.AddXY(theme.Padding(), theme.Padding()), content.Position())
+	assert.Equal(t, fyne.NewSize(377-2*theme.Padding(), 634-2*theme.Padding()), content.Size())
+	phone.SetInteractiveInsets(0, 0, 0, 0)
+	c.SetPadded(false)
+	assert.Equal(t, fyne.NewSize(466, 678), content.Size())
 }
 
 func Test_canvas_PixelCoordinateAtPosition(t *testing.T) {
