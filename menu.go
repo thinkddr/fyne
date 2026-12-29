@@ -1,9 +1,13 @@
 package fyne
 
+// systemTrayDriver is a driver that can show a menu in the system tray. It does not ask for
+// SetSystemTrayMenu: calling that method from here would link the tray into every application
+// that refreshes a menu and, on Linux, keep all their exported methods, because D-Bus looks
+// them up by reflection.
 type systemTrayDriver interface {
 	Driver
-	SetSystemTrayMenu(*Menu)
-	SystemTrayMenu() *Menu
+	// RefreshSystemTrayMenu updates the tray if it shows this menu.
+	RefreshSystemTrayMenu(*Menu)
 }
 
 // Menu stores the information required for a standard menu.
@@ -35,9 +39,7 @@ func (m *Menu) Refresh() {
 	}
 
 	if d, ok := CurrentApp().Driver().(systemTrayDriver); ok {
-		if m == d.SystemTrayMenu() {
-			d.SetSystemTrayMenu(m)
-		}
+		d.RefreshSystemTrayMenu(m)
 	}
 }
 

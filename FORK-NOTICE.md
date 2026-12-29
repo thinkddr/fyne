@@ -24,6 +24,29 @@ required by LICENSE. Fyne.io and its contributors do not endorse this independen
 downstream release. General upstream documentation is preserved in
 [UPSTREAM-README.md](UPSTREAM-README.md).
 
+## Smaller binaries (after v2.8.5-sytue.6)
+
+- **Build tag `no_text_template`** (`lang/engine_fields.go`). Go drops the methods that an
+  application never uses, but not if something may call a method by name, and `text/template`
+  can. `lang` brings it into every application. With the tag, `lang` replaces the fields in
+  the translations itself: `{{.Name}}`, from a struct or a map, and `{{.}}`. Plurals and
+  `leftDelim`/`rightDelim` work. Conditions, pipes and calls do not: the text is returned as
+  it is, with an error in the log. Without the tag nothing changes.
+- With the tag, the translations of the toolkit are parsed per language, the first time that
+  one is used, and not all of them at start: 1.7 ms and 1 MB of allocations less.
+- **The tray, only for those who use it.** `Menu.Refresh` called the system tray driver, so
+  every application with a menu linked the D-Bus tray of Linux, which looks its methods up by
+  reflection and had the same effect. The driver now has `RefreshSystemTrayMenu(*fyne.Menu)`
+  in place of `SystemTrayMenu`; both are internal. An application with a tray keeps the larger
+  size on Linux.
+
+An application only gains if none of its other packages use `text/template`, `html/template`
+or `reflect.Value.MethodByName` with a name that is not a constant.
+
+Measured on Linux with `-s -w`: `cmd/hello` goes from 24.6 to 21.1 MB with the tag; a large
+application, whose own data was also reduced, from 71.7 to 61.1 MB. Both engines run the same
+tests. **Not tested** on macOS, iOS or Windows devices.
+
 ## Pens, exact density and recent devices in v2.8.5-sytue.6
 
 - **Pens** (`driver/mobile/pen.go`). An object that implements `mobile.PenTarget` gets the

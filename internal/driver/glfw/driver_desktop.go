@@ -186,6 +186,7 @@ func itemForMenuItem(i *fyne.MenuItem, parent *systray.MenuItem) *systray.MenuIt
 
 func (d *gLDriver) refreshSystray(m *fyne.Menu) {
 	d.systrayMenu = m
+	d.refreshTray = d.refreshSystray
 
 	systray.ResetMenu()
 	d.refreshSystrayMenu(m, nil)
@@ -266,8 +267,12 @@ func (d *gLDriver) SetSystemTrayWindow(w fyne.Window) {
 	}
 }
 
-func (d *gLDriver) SystemTrayMenu() *fyne.Menu {
-	return d.systrayMenu
+// RefreshSystemTrayMenu updates the tray if it shows this menu. It does not name the tray, see
+// systemTrayDriver in menu.go.
+func (d *gLDriver) RefreshSystemTrayMenu(m *fyne.Menu) {
+	if d.refreshTray != nil && m == d.systrayMenu {
+		d.refreshTray(m)
+	}
 }
 
 func (d *gLDriver) CurrentKeyModifiers() fyne.KeyModifier {

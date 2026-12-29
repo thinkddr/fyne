@@ -26,20 +26,20 @@
 // or use LocalizeKey (lang.X) with an explicit key, for example
 // lang.X("label.description", "Description").
 //
+// With the build tag no_text_template the messages can only contain fields, as in
+// "Hello {{.Name}}", and not the rest of the text/template syntax. That package calls methods
+// by name, so linking it keeps every exported method of the application in the binary:
+// without it applications are about 10% smaller.
+//
 // Since 2.5
 package lang
 
 import (
 	"embed"
-	"encoding/json"
-	"log"
-	"strings"
 	"sync"
 	"sync/atomic"
-	"text/template"
 
 	"github.com/jeandeaual/go-locale"
-	"github.com/nicksnyder/go-i18n/v2/i18n"
 
 	"fyne.io/fyne/v2"
 
@@ -65,9 +65,6 @@ var (
 	// More info available on the `LocalizePluralKey` function.
 	XN = LocalizePluralKey
 
-	bundle    *i18n.Bundle
-	localizer *i18n.Localizer
-
 	setupOnce sync.Once
 	retryOnce sync.Once
 
@@ -92,28 +89,7 @@ func Localize(in string, data ...any) string {
 // or as a map of string keys to any suitable value.
 func LocalizeKey(key, fallback string, data ...any) string {
 	ensureLocalizer()
-
-	var d0 any
-	if len(data) > 0 {
-		d0 = data[0]
-	}
-
-	ret, err := localizer.Localize(&i18n.LocalizeConfig{
-		DefaultMessage: &i18n.Message{
-			ID:    key,
-			Other: fallback,
-		},
-		TemplateData: d0,
-	})
-	if err != nil {
-		fyne.LogError("Translation failure", err)
-
-		// ret can still have a fallback string even if err is set
-		if ret == "" {
-			return fallbackWithData(key, fallback, d0)
-		}
-	}
-	return ret
+	return localize(key, fallback, nil, data)
 }
 
 // LocalizePlural asks the translation engine to translate a string from one of a number of plural forms.
@@ -131,29 +107,7 @@ func LocalizePlural(in string, count int, data ...any) string {
 // or as a map of string keys to any suitable value.
 func LocalizePluralKey(key, fallback string, count int, data ...any) string {
 	ensureLocalizer()
-
-	var d0 any
-	if len(data) > 0 {
-		d0 = data[0]
-	}
-
-	ret, err := localizer.Localize(&i18n.LocalizeConfig{
-		DefaultMessage: &i18n.Message{
-			ID:    key,
-			Other: fallback,
-		},
-		PluralCount:  count,
-		TemplateData: d0,
-	})
-	if err != nil {
-		fyne.LogError("Translation failure", err)
-
-		// ret can still have a fallback string even if err is set
-		if ret == "" {
-			return fallbackWithData(key, fallback, d0)
-		}
-	}
-	return ret
+	return localize(key, fallback, &count, data)
 }
 
 // AddTranslations allows an app to load a bundle of translations.
@@ -208,40 +162,20 @@ func AddTranslationsFS(fs embed.FS, dir string) (retErr error) {
 }
 
 func addLanguage(data []byte, name string) error {
-	f, err := bundle.ParseMessageFileBytes(data, name)
+	tag, err := addMessages(data, name)
 	if err != nil {
 		return err
 	}
 
-	translated = append(translated, f.Tag)
+	translated = append(translated, tag)
 	return nil
 }
 
 func init() {
-	bundle = i18n.NewBundle(language.English)
-	bundle.RegisterUnmarshalFunc("json", json.Unmarshal)
-
 	translated = []language.Tag{language.Make(fallbackLang)} // the first item in this list will be the fallback if none match
-	err := AddTranslationsFS(translations, "translations")
-	if err != nil {
+	if err := addBuiltIn(); err != nil {
 		fyne.LogError("Error occurred loading built-in translations", err)
 	}
-}
-
-func fallbackWithData(key, fallback string, data any) string {
-	t, err := template.New(key).Parse(fallback)
-	if err != nil {
-		log.Println("Could not parse fallback template")
-		return fallback
-	}
-	str := &strings.Builder{}
-	_ = t.Execute(str, data)
-	return str.String()
-}
-
-// A utility for setting up languages - available to unit tests for overriding system
-func setupLang(lang string) {
-	localizer = i18n.NewLocalizer(bundle, lang)
 }
 
 // updateLocalizer Finds the closest translation from the user's locale list and sets it up

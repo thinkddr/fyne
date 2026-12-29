@@ -41,8 +41,9 @@ type gLDriver struct {
 
 	currentKeyModifiers fyne.KeyModifier // desktop driver only
 
-	trayStart, trayStop func()     // shut down the system tray, if used
-	systrayMenu         *fyne.Menu // cache the menu set so we know when to refresh
+	trayStart, trayStop func()           // shut down the system tray, if used
+	systrayMenu         *fyne.Menu       // cache the menu set so we know when to refresh
+	refreshTray         func(*fyne.Menu) // set once there is a tray menu
 }
 
 func (d *gLDriver) init() {
