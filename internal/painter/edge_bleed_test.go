@@ -102,7 +102,13 @@ func TestEdgeBleed_Clip(t *testing.T) {
 	// Clipped before it reaches the edge, nothing of it goes on at the other side.
 	wide, _, _ = b.Prolong(r, fyne.NewPos(-300, 120), at(100, 600))
 	assert.Nil(t, wide)
-	// Only the part that is seen counts: a thin slice of a scrolled row is not a row.
+	// A slice of the last column of a table still goes on; a thin mark does not.
 	wide, _, _ = b.Prolong(r, fyne.NewPos(-1930, 120), at(62, 750))
+	assert.NotNil(t, wide)
+	wide, _, _ = b.Prolong(r, fyne.NewPos(-1938, 120), at(62, 750))
+	assert.Nil(t, wide, "scrolled out")
+	mark := canvas.NewRectangle(color.Black)
+	mark.Resize(fyne.NewSize(4, 40))
+	wide, _, _ = b.Prolong(mark, fyne.NewPos(62, 120), at(62, 750))
 	assert.Nil(t, wide)
 }

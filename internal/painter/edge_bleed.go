@@ -13,7 +13,8 @@ const (
 	// edgeTolerance is how far from the edge something can be and still touch it: positions
 	// are the sum of many roundings.
 	edgeTolerance = 0.5
-	// edgeMinWidth keeps marks and scroll bars at the edge as thin as they are.
+	// edgeMinWidth keeps marks and scroll bars at the edge as thin as they are. It is about
+	// the whole rectangle: of the last column of a table only a slice may be on screen.
 	edgeMinWidth = 24
 )
 
@@ -48,7 +49,7 @@ func (b *EdgeBleed) Prolong(r *canvas.Rectangle, pos fyne.Position, clip *intern
 		clipPos, clipSize := clip.Rect()
 		seen0, seen1 = max(seen0, clipPos.X), min(seen1, clipPos.X+clipSize.Width)
 	}
-	if seen1-seen0 < edgeMinWidth {
+	if r.Size().Width < edgeMinWidth || seen1-seen0 < 1 {
 		return nil, pos, clip
 	}
 
