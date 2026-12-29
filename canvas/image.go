@@ -103,6 +103,10 @@ func (i *Image) Aspect() float32 {
 
 // Hide will set this image to not be visible
 func (i *Image) Hide() {
+	if i.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	i.baseObject.Hide()
 
 	repaint(i)

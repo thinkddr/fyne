@@ -24,6 +24,10 @@ type Ellipse struct {
 
 // Hide will set this ellipse to not be visible
 func (e *Ellipse) Hide() {
+	if e.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	e.baseObject.Hide()
 
 	repaint(e)

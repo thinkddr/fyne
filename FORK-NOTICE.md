@@ -24,6 +24,13 @@ required by LICENSE. Fyne.io and its contributors do not endorse this independen
 downstream release. General upstream documentation is preserved in
 [UPSTREAM-README.md](UPSTREAM-README.md).
 
+## Hiding what is hidden (after v2.8.5-sytue.7)
+
+- **`Hide` on a canvas object that is already hidden does not ask for a frame**, and neither does moving
+  a `RadialGradient` to where it is. Containers and widgets already worked that way. A layout that hides
+  what it does not use asked for one more frame each time it ran, and if it also creates objects, which
+  Fyne answers with another layout, the window was painted for ever.
+
 ## Shader programs on demand (after v2.8.5-sytue.7)
 
 - **A GL program is built the first time something is drawn with it** (`internal/painter/gl/programs.go`).

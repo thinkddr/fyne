@@ -68,6 +68,10 @@ func NewShader(name string, source, sourceES []byte) *Shader {
 
 // Hide will set this shader to not be visible.
 func (s *Shader) Hide() {
+	if s.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	s.baseObject.Hide()
 
 	repaint(s)

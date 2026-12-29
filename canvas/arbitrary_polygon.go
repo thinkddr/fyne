@@ -29,6 +29,10 @@ type ArbitraryPolygon struct {
 
 // Hide will set this arbitrary polygon to not be visible
 func (p *ArbitraryPolygon) Hide() {
+	if p.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	p.baseObject.Hide()
 
 	repaint(p)

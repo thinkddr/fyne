@@ -26,6 +26,10 @@ type RegularPolygon struct {
 
 // Hide will set this polygon to not be visible
 func (r *RegularPolygon) Hide() {
+	if r.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	r.baseObject.Hide()
 
 	repaint(r)

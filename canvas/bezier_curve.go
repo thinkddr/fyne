@@ -29,6 +29,10 @@ type BezierCurve struct {
 
 // Hide will set this bezier curve to not be visible
 func (r *BezierCurve) Hide() {
+	if r.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	r.baseObject.Hide()
 
 	repaint(r)

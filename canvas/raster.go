@@ -33,6 +33,10 @@ func (r *Raster) Alpha() float64 {
 
 // Hide will set this raster to not be visible
 func (r *Raster) Hide() {
+	if r.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	r.baseObject.Hide()
 
 	repaint(r)

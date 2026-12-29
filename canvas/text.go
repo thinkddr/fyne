@@ -40,6 +40,10 @@ type Text struct {
 
 // Hide will set this text to not be visible
 func (t *Text) Hide() {
+	if t.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	t.baseObject.Hide()
 
 	repaint(t)

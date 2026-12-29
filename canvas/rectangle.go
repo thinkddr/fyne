@@ -60,6 +60,10 @@ type Rectangle struct {
 
 // Hide will set this rectangle to not be visible
 func (r *Rectangle) Hide() {
+	if r.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	r.baseObject.Hide()
 
 	repaint(r)

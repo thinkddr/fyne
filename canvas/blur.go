@@ -22,6 +22,10 @@ type Blur struct {
 
 // Hide will set this blur to not be visible
 func (b *Blur) Hide() {
+	if b.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	b.baseObject.Hide()
 
 	repaint(b)

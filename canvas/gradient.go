@@ -61,6 +61,10 @@ func (g *LinearGradient) Generate(iw, ih int) image.Image {
 
 // Hide will set this gradient to not be visible
 func (g *LinearGradient) Hide() {
+	if g.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	g.baseObject.Hide()
 
 	repaint(g)
@@ -139,6 +143,10 @@ func (g *RadialGradient) Generate(iw, ih int) image.Image {
 
 // Hide will set this gradient to not be visible
 func (g *RadialGradient) Hide() {
+	if g.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	g.baseObject.Hide()
 
 	repaint(g)
@@ -146,6 +154,9 @@ func (g *RadialGradient) Hide() {
 
 // Move the gradient to a new position, relative to its parent / canvas
 func (g *RadialGradient) Move(pos fyne.Position) {
+	if g.Position() == pos {
+		return
+	}
 	g.baseObject.Move(pos)
 
 	repaint(g)

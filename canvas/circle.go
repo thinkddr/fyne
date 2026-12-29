@@ -33,6 +33,10 @@ func NewCircle(color color.Color) *Circle {
 
 // Hide will set this circle to not be visible
 func (c *Circle) Hide() {
+	if c.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	c.Hidden = true
 
 	repaint(c)

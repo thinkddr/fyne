@@ -31,6 +31,10 @@ type Arc struct {
 
 // Hide will set this arc to not be visible.
 func (a *Arc) Hide() {
+	if a.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	a.baseObject.Hide()
 
 	repaint(a)

@@ -89,6 +89,10 @@ func (l *Line) Show() {
 
 // Hide will set this line to not be visible
 func (l *Line) Hide() {
+	if l.Hidden {
+		return // nothing on screen changes, so do not ask for a frame
+	}
+
 	l.Hidden = true
 
 	repaint(l)
