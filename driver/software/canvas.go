@@ -81,6 +81,7 @@ type canvas struct {
 	// What the system keeps for itself at each edge, as a phone driver has it.
 	insetTopLeft     fyne.Position
 	insetBottomRight fyne.Size
+	edgeBleed        bool
 
 	transparent bool
 
@@ -151,6 +152,22 @@ func (c *canvas) SetInteractiveInsets(left, top, right, bottom float32) {
 	c.propertyLock.Unlock()
 
 	c.doResize(c.Size())
+}
+
+// SetEdgeBleed paints as a phone does with mobile.EdgeBleedCanvas.
+func (c *canvas) SetEdgeBleed(on bool) {
+	c.propertyLock.Lock()
+	defer c.propertyLock.Unlock()
+
+	c.edgeBleed = on
+}
+
+// EdgeBleed tells the painter if SetEdgeBleed is on.
+func (c *canvas) EdgeBleed() bool {
+	c.propertyLock.RLock()
+	defer c.propertyLock.RUnlock()
+
+	return c.edgeBleed
 }
 
 func (c *canvas) OnTypedKey() func(*fyne.KeyEvent) {

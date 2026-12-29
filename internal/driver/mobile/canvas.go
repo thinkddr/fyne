@@ -9,16 +9,22 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	fynecanvas "fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/mobile"
+	"fyne.io/fyne/v2/internal"
 	"fyne.io/fyne/v2/internal/app"
 	"fyne.io/fyne/v2/internal/cache"
 	intdriver "fyne.io/fyne/v2/internal/driver"
 	"fyne.io/fyne/v2/internal/driver/common"
+	"fyne.io/fyne/v2/internal/painter"
 	"fyne.io/fyne/v2/theme"
 )
 
-var _ fyne.Canvas = (*canvas)(nil)
+var (
+	_ fyne.Canvas            = (*canvas)(nil)
+	_ mobile.EdgeBleedCanvas = (*canvas)(nil)
+)
 
 // tapCapture is the gesture target recorded at press time, before callbacks can relayout.
 type tapCapture struct {
@@ -61,6 +67,7 @@ type canvas struct {
 	touchLastTapped fyne.CanvasObject
 	touchTapCount   int
 	touchFilter     touchFilterState
+	edgeBleed       bool
 	pen             penState
 }
 
@@ -90,6 +97,31 @@ func (c *canvas) Capture() image.Image {
 
 func (c *canvas) Content() fyne.CanvasObject {
 	return c.content
+}
+
+// SetEdgeBleed implements mobile.EdgeBleedCanvas.
+func (c *canvas) SetEdgeBleed(on bool) {
+	if c.edgeBleed == on {
+		return
+	}
+	c.edgeBleed = on
+	c.SetDirty()
+}
+
+// paintToTheEdge paints rect up to the side of the screen if it is one of those that bleed.
+func (c *canvas) paintToTheEdge(bleed *painter.EdgeBleed, rect *fynecanvas.Rectangle, pos fyne.Position, frame fyne.Size, clip *internal.ClipItem) bool {
+	wide, widePos, wideClip := bleed.Prolong(rect, pos, clip)
+	if wide == nil {
+		return false
+	}
+	if wideClip != nil {
+		c.Painter().StartClipping(wideClip.Rect())
+	}
+	c.Painter().Paint(wide, widePos, frame, wideClip)
+	if clip != nil { // what comes next stays in its place
+		c.Painter().StartClipping(clip.Rect())
+	}
+	return true
 }
 
 func (c *canvas) InteractiveArea() (fyne.Position, fyne.Size) {

@@ -397,6 +397,17 @@ func drawRectangle(c fyne.Canvas, rect *canvas.Rectangle, pos fyne.Position, bas
 	drawOblong(c, rect, rect.FillColor, rect.StrokeColor, rect.StrokeWidth, topRightRadius, topLeftRadius, bottomRightRadius, bottomLeftRadius, rect.Aspect, rect.Shadow, pos, base, clip)
 }
 
+func drawWideRectangle(c fyne.Canvas, wide *painter.WideRectangle, pos fyne.Position, base *image.NRGBA, clip image.Rectangle) {
+	r := wide.Rectangle
+	topRight, topLeft, bottomRight, bottomLeft := painter.CornerRadii(r)
+	if (r.StrokeColor != nil && r.StrokeWidth > 0) || max(topRight, topLeft, bottomRight, bottomLeft) > 0 {
+		size := wide.Size()
+		drawOblongStroke(c, r, size.Width, size.Height, canvas.Shadow{}, pos, base, clip)
+		return
+	}
+	drawOblong(c, wide, r.FillColor, nil, 0, 0, 0, 0, 0, 0, canvas.Shadow{}, pos, base, clip)
+}
+
 func drawOblong(c fyne.Canvas, obj fyne.CanvasObject, fill, stroke color.Color, strokeWidth, topRightRadius, topLeftRadius, bottomRightRadius, bottomLeftRadius, aspect float32, shadow canvas.Shadow, pos fyne.Position, base *image.NRGBA, clip image.Rectangle) {
 	width, height := obj.Size().Components()
 	if aspect != 0 {

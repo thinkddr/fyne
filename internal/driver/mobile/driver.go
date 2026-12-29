@@ -483,6 +483,10 @@ func (d *driver) paintWindow(window fyne.Window, size fyne.Size) {
 	d.glctx.ClearColor(float32(r)/max16bit, float32(g)/max16bit, float32(b)/max16bit, float32(a)/max16bit)
 	d.glctx.Clear(gl.ColorBufferBit)
 
+	var bleed *painter.EdgeBleed
+	if c.edgeBleed {
+		bleed = painter.NewEdgeBleed(c)
+	}
 	draw := func(node *common.RenderCacheNode, pos fyne.Position) {
 		obj := node.Obj()
 		if intdriver.IsClip(obj) {
@@ -491,6 +495,9 @@ func (d *driver) paintWindow(window fyne.Window, size fyne.Size) {
 		}
 
 		if size.Width <= 0 || size.Height <= 0 { // iconifying on Windows can do bad things
+			return
+		}
+		if rect, ok := obj.(*fynecanvas.Rectangle); ok && c.paintToTheEdge(bleed, rect, pos, size, clips.Top()) {
 			return
 		}
 		c.Painter().Paint(obj, pos, size, clips.Top())

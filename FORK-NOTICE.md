@@ -46,9 +46,13 @@ downstream release. General upstream documentation is preserved in
 - **120 Hz.** While something touches the screen, frames may come twice as fast. iPhones
   also need `CADisableMinimumFrameDurationOnPhone` in Info.plist. The rest of the time the
   limit is still 60, and on iOS the display link asks for 60 as well.
-- **Safe areas in tests.** The canvas of `driver/software`, which is also the one of the
-  `test` package, takes `SetInteractiveInsets(left, top, right, bottom)` and then lays its
-  content and overlays out as a phone does. It is a method of the concrete canvas, reached
+- **Paint next to the camera.** `mobile.EdgeBleedCanvas` lets an application paint its bars,
+  lists and sheets up to the side of the screen when a phone in landscape or a foldable
+  keeps some space there. It is off by default and only paint: layout and touches are the
+  same. Only plain rectangles do it, not images, gradients or anything with a shadow.
+- **Safe areas in tests.** The canvases of `driver/software` and of the `test` package take
+  `SetInteractiveInsets(left, top, right, bottom)` and then lay their content and overlays
+  out as a phone does, and `SetEdgeBleed`. Both are methods of the concrete canvas, reached
   with an interface assertion; `WindowlessCanvas` does not change.
 
 No API is removed or changed. Tested with unit tests on Linux, and the Android side compiled
