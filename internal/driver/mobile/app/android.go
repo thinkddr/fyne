@@ -69,6 +69,7 @@ import (
 	"fyne.io/fyne/v2/internal/driver/mobile/app/callfn"
 	"fyne.io/fyne/v2/internal/driver/mobile/event/key"
 	"fyne.io/fyne/v2/internal/driver/mobile/event/lifecycle"
+	"fyne.io/fyne/v2/internal/driver/mobile/event/mouse"
 	"fyne.io/fyne/v2/internal/driver/mobile/event/paint"
 	"fyne.io/fyne/v2/internal/driver/mobile/event/size"
 	"fyne.io/fyne/v2/internal/driver/mobile/event/touch"
@@ -568,7 +569,16 @@ func mainUI(vm, jniEnv, ctx uintptr) error {
 		case <-donec:
 			return nil
 		case cfg := <-windowConfigChange:
+			changed := pixelsPerPt != cfg.pixelsPerPt
 			pixelsPerPt = cfg.pixelsPerPt
+			// "Display size" and some foldables change the density of a window that keeps
+			// its size in pixels, and then nothing asks for a redraw.
+			if changed && currentSize.WidthPx > 0 {
+				currentSize.PixelsPerPt = pixelsPerPt
+				currentSize.WidthPt = float32(currentSize.WidthPx) / pixelsPerPt
+				currentSize.HeightPt = float32(currentSize.HeightPx) / pixelsPerPt
+				theApp.events.In() <- currentSize
+			}
 		case w := <-windowCreated:
 			if err := ensureSurface(w); err != nil {
 				log.Printf("app: cannot make the window surface: %v", err)
@@ -687,34 +697,57 @@ func processEvent(env *C.JNIEnv, e *C.AInputEvent) bool {
 	case C.AINPUT_EVENT_TYPE_KEY:
 		return processKey(env, e)
 	case C.AINPUT_EVENT_TYPE_MOTION:
-		// At most one of the events in this batch is an up or down event; get its index and change.
-		upDownIndex := C.size_t(C.AMotionEvent_getAction(e)&C.AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> C.AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT
-		upDownType := touch.TypeMove
-		switch C.AMotionEvent_getAction(e) & C.AMOTION_EVENT_ACTION_MASK {
-		case C.AMOTION_EVENT_ACTION_DOWN, C.AMOTION_EVENT_ACTION_POINTER_DOWN:
-			upDownType = touch.TypeBegin
-		case C.AMOTION_EVENT_ACTION_UP, C.AMOTION_EVENT_ACTION_POINTER_UP:
-			upDownType = touch.TypeEnd
-		case C.AMOTION_EVENT_ACTION_CANCEL:
-			upDownType = touch.TypeCancel
-		}
-
-		for i, n := C.size_t(0), C.AMotionEvent_getPointerCount(e); i < n; i++ {
-			t := touch.TypeMove
-			if i == upDownIndex || upDownType == touch.TypeCancel {
-				t = upDownType
-			}
-			theApp.events.In() <- touch.Event{
-				X:        float32(C.AMotionEvent_getX(e, i)),
-				Y:        float32(C.AMotionEvent_getY(e, i)),
-				Sequence: touch.Sequence(C.AMotionEvent_getPointerId(e, i)),
-				Type:     t,
-			}
-		}
+		processMotion(e)
 	default:
 		log.Printf("unknown input event, type=%d", C.AInputEvent_getType(e))
 	}
 	return false
+}
+
+func processMotion(e *C.AInputEvent) {
+	action := int(C.AMotionEvent_getAction(e))
+	if action&motionActionMask == motionActionScroll {
+		theApp.events.In() <- mouse.ScrollEvent{
+			X: float32(C.AMotionEvent_getX(e, 0)),
+			Y: float32(C.AMotionEvent_getY(e, 0)),
+			// Android is positive to the right, Fyne to the left.
+			ScrollX: -float32(C.AMotionEvent_getAxisValue(e, C.AMOTION_EVENT_AXIS_HSCROLL, 0)),
+			ScrollY: float32(C.AMotionEvent_getAxisValue(e, C.AMOTION_EVENT_AXIS_VSCROLL, 0)),
+		}
+		return
+	}
+	upDownType, isTouch := motionType(action, int(C.AMotionEvent_getFlags(e)))
+	if !isTouch {
+		return
+	}
+
+	// At most one of the pointers in this event went up or down.
+	upDownIndex := motionPointer(action)
+	button := C.AMotionEvent_getButtonState(e)&C.AMOTION_EVENT_BUTTON_STYLUS_PRIMARY != 0
+	for i, n := C.size_t(0), C.AMotionEvent_getPointerCount(e); i < n; i++ {
+		ev := touch.Event{
+			X:        float32(C.AMotionEvent_getX(e, i)),
+			Y:        float32(C.AMotionEvent_getY(e, i)),
+			Sequence: touch.Sequence(C.AMotionEvent_getPointerId(e, i)),
+			Type:     touch.TypeMove,
+			Tool:     motionTool(int(C.AMotionEvent_getToolType(e, i))),
+		}
+		if int(i) == upDownIndex || upDownType == touch.TypeCancel && motionCancelsAll(action) {
+			ev.Type = upDownType
+		}
+		if ev.Tool.IsPen() {
+			ev.Button = button || motionPenButton(action)
+			ev.Pressure = motionPressure(float32(C.AMotionEvent_getPressure(e, i)))
+			for h := C.size_t(0); h < C.AMotionEvent_getHistorySize(e); h++ {
+				ev.Earlier = append(ev.Earlier, touch.Sample{
+					X:        float32(C.AMotionEvent_getHistoricalX(e, i, h)),
+					Y:        float32(C.AMotionEvent_getHistoricalY(e, i, h)),
+					Pressure: motionPressure(float32(C.AMotionEvent_getHistoricalPressure(e, i, h))),
+				})
+			}
+		}
+		theApp.events.In() <- ev
+	}
 }
 
 func processKey(env *C.JNIEnv, e *C.AInputEvent) bool {

@@ -12,6 +12,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/mobile"
 	"fyne.io/fyne/v2/internal/app"
+	"fyne.io/fyne/v2/internal/cache"
 	intdriver "fyne.io/fyne/v2/internal/driver"
 	"fyne.io/fyne/v2/internal/driver/common"
 	"fyne.io/fyne/v2/theme"
@@ -40,6 +41,7 @@ type canvas struct {
 	menu           fyne.CanvasObject
 	padded         bool
 	scale          float32
+	rescaled       bool // the textures are of another scale
 	size           fyne.Size
 	touched        map[int]mobile.Touchable
 	windowHead     fyne.CanvasObject
@@ -59,6 +61,7 @@ type canvas struct {
 	touchLastTapped fyne.CanvasObject
 	touchTapCount   int
 	touchFilter     touchFilterState
+	pen             penState
 }
 
 func newCanvas(dev fyne.Device) fyne.Canvas {
@@ -138,6 +141,26 @@ func (c *canvas) Resize(size fyne.Size) {
 
 func (c *canvas) Scale() float32 {
 	return c.scale
+}
+
+// setScale changes the scale, as a phone does when it unfolds or a window when it moves to
+// another display.
+func (c *canvas) setScale(scale float32) {
+	if c.scale != scale {
+		c.scale, c.rescaled = scale, true
+	}
+}
+
+// freeRescaledTextures drops what was drawn for another scale: a text is cached by its
+// size in the layout, which has not changed. It needs a graphics context.
+func (c *canvas) freeRescaledTextures() {
+	if !c.rescaled {
+		return
+	}
+	c.rescaled = false
+	cache.DeleteTextTexturesFor(c)
+	cache.RangeTexturesFor(c, c.Painter().Free)
+	c.SetDirty()
 }
 
 func (c *canvas) SetContent(content fyne.CanvasObject) {

@@ -50,6 +50,7 @@ import (
 	"unsafe"
 
 	"fyne.io/fyne/v2/internal/driver/mobile/event/lifecycle"
+	"fyne.io/fyne/v2/internal/driver/mobile/event/mouse"
 	"fyne.io/fyne/v2/internal/driver/mobile/event/paint"
 	"fyne.io/fyne/v2/internal/driver/mobile/event/size"
 	"fyne.io/fyne/v2/internal/driver/mobile/event/touch"
@@ -172,8 +173,19 @@ func updateConfig(width, height, orientation, top, bottom, left, right int32) {
 // or background transitions.
 var activeTouches touchTracker
 
+// touchSamples are the positions that a pen went through before the touch that is about to
+// be sent. Only the UI thread uses it.
+var touchSamples []touch.Sample
+
+//export addTouchSample
+func addTouchSample(x, y, pressure float32) {
+	touchSamples = append(touchSamples, touch.Sample{X: x, Y: y, Pressure: pressure})
+}
+
 //export sendTouch
-func sendTouch(cTouch, cTouchType uintptr, x, y float32) {
+func sendTouch(cTouch, cTouchType, cTool uintptr, x, y, pressure float32) {
+	earlier := touchSamples
+	touchSamples = nil
 	t := touch.Type(cTouchType)
 	seq, ok := activeTouches.assign(cTouch, t)
 	if !ok {
@@ -185,7 +197,18 @@ func sendTouch(cTouch, cTouchType uintptr, x, y float32) {
 		Y:        y,
 		Sequence: seq,
 		Type:     t,
+		Tool:     touch.Tool(cTool),
+		Pressure: pressure,
+		Earlier:  earlier,
 	}
+}
+
+//export pencilDoubleTapped
+func pencilDoubleTapped() { theApp.events.In() <- touch.PenTapEvent{} }
+
+//export wheelScrolled
+func wheelScrolled(x, y, dx, dy float32) {
+	theApp.events.In() <- mouse.ScrollEvent{X: x, Y: y, ScrollX: dx, ScrollY: dy, Precise: true}
 }
 
 //export cancelAllTouches

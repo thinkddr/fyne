@@ -144,6 +144,36 @@ func TestSyncGLContext_ResetsCanvasAndDropsTextures(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// A text is cached by its size in the layout: after a phone unfolds to a screen with
+// another density, the texture of the first one would be the wrong size.
+func TestSetScale_FreesTheTexturesOfTheOtherScale(t *testing.T) {
+	d := NewGoMobileDriver().(*driver)
+	w := d.CreateWindow("main").(*window)
+	c := w.Canvas().(*canvas)
+	c.rescaled = false
+	c.CheckDirtyAndClear()
+
+	freed := 0
+	ent := cache.FontCacheEntry{Canvas: c}
+	ent.Text = "folded"
+	cache.SetTextTexture(ent, cache.NoTexture, c, func() { freed++ })
+
+	c.setScale(c.scale)
+	c.freeRescaledTextures()
+	assert.Zero(t, freed, "the same scale keeps them")
+	assert.False(t, c.IsDirty())
+
+	c.setScale(c.scale * 1.25)
+	c.freeRescaledTextures()
+	assert.Equal(t, 1, freed)
+	assert.True(t, c.IsDirty())
+	_, ok := cache.GetTextTexture(ent)
+	assert.False(t, ok)
+
+	c.freeRescaledTextures()
+	assert.Equal(t, 1, freed, "only once")
+}
+
 type lifecycleStubApp struct {
 	fyne.App
 	lc fyne.Lifecycle

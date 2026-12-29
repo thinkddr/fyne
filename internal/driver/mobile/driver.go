@@ -248,16 +248,9 @@ func (d *driver) Run() {
 				case paint.Event:
 					d.handlePaint(e, current)
 				case touch.Event:
-					switch e.Type {
-					case touch.TypeBegin:
-						d.tapDownCanvas(current, e.X, e.Y, e.Sequence)
-					case touch.TypeMove:
-						d.tapMoveCanvas(current, e.X, e.Y, e.Sequence)
-					case touch.TypeEnd:
-						d.tapUpCanvas(current, e.X, e.Y, e.Sequence)
-					case touch.TypeCancel:
-						d.touchCanvas(current, e.X, e.Y, e.Sequence, mobile.FilterCancel)
-					}
+					d.handleTouch(current, e)
+				case touch.PenTapEvent:
+					c.penDoubleTapped()
 				case mouse.ScrollEvent:
 					d.scrollCanvas(current, e)
 				case key.Event:
@@ -283,7 +276,7 @@ func (d *driver) Run() {
 // interval old. The frame clock paces continuous changes, so this never paints faster
 // than it.
 func (d *driver) paintIfIdle() {
-	if d.painting || d.glctx == nil || time.Since(d.lastPaintSent) < frameInterval {
+	if d.painting || d.glctx == nil || time.Since(d.lastPaintSent) < d.frames.interval() {
 		return
 	}
 	current := d.currentWindow()
@@ -315,7 +308,7 @@ func (d *driver) handleSizeEvent(e size.Event, current *window, c *canvas) {
 	dev.safeLeft = e.InsetLeftPx
 	dev.safeBottom = e.InsetBottomPx
 	dev.safeRight = e.InsetRightPx
-	c.scale = fyne.CurrentDevice().SystemScaleForWindow(nil)
+	c.setScale(fyne.CurrentDevice().SystemScaleForWindow(nil))
 	c.Painter().SetFrameBufferScale(1.0)
 
 	if insetChange {
@@ -410,6 +403,11 @@ func (d *driver) handlePaint(e paint.Event, w *window) {
 	d.syncGLContext()
 	d.animation.TickAnimations()
 	needsInit := !c.initialized || !c.Painter().IsInitialized()
+	if needsInit {
+		c.rescaled = false // there are no textures yet, or their context is gone
+	} else {
+		c.freeRescaledTextures()
+	}
 	// Clear the flag first, whatever there is to free: a refresh sets both, so leaving it
 	// set painted the same frame again, and one that arrives from now on must set it.
 	canvasNeedRefresh := c.CheckDirtyAndClear()
@@ -538,14 +536,13 @@ func (d *driver) setTheme(dark bool) {
 	d.theme = mode
 }
 
-func (d *driver) tapDownCanvas(w *window, x, y float32, tapID touch.Sequence) {
-	d.touchCanvas(w, x, y, tapID, mobile.FilterBegin)
-}
-
 func (d *driver) touchCanvas(w *window, x, y float32, tapID touch.Sequence, phase mobile.FilterPhase) {
 	tapX := scale.ToFyneCoordinate(w.canvas, int(x))
 	tapY := scale.ToFyneCoordinate(w.canvas, int(y))
-	pos := fyne.NewPos(tapX, tapY+tapYOffset)
+	d.touchCanvasAt(w, fyne.NewPos(tapX, tapY+tapYOffset), tapID, phase)
+}
+
+func (d *driver) touchCanvasAt(w *window, pos fyne.Position, tapID touch.Sequence, phase mobile.FilterPhase) {
 	e := mobile.FilterEvent{Phase: phase, ID: int(tapID), Position: pos, Time: time.Now(), Size: w.canvas.Size()}
 	w.canvas.filterTouch(e, func(event mobile.FilterEvent) {
 		switch event.Phase {
@@ -559,10 +556,6 @@ func (d *driver) touchCanvas(w *window, x, y float32, tapID touch.Sequence, phas
 			w.canvas.tapCancel(event.Position, event.ID)
 		}
 	})
-}
-
-func (d *driver) tapMoveCanvas(w *window, x, y float32, tapID touch.Sequence) {
-	d.touchCanvas(w, x, y, tapID, mobile.FilterMove)
 }
 
 func (d *driver) moveCanvas(w *window, pos fyne.Position, tapID int) {
@@ -587,10 +580,6 @@ func (d *driver) moveCanvas(w *window, pos fyne.Position, tapID int) {
 			wid.Dragged(ev)
 		})
 	}
-}
-
-func (d *driver) tapUpCanvas(w *window, x, y float32, tapID touch.Sequence) {
-	d.touchCanvas(w, x, y, tapID, mobile.FilterEnd)
 }
 
 func (d *driver) upCanvas(w *window, pos fyne.Position, tapID int) {
@@ -626,12 +615,11 @@ func (d *driver) upCanvas(w *window, pos fyne.Position, tapID int) {
 	})
 }
 
-// scrollCanvas sends a vertical mouse wheel scroll from the simulator to the
-// scrollable object under the mouse, if there is one at that position. It
-// uses the shared scroll speed, without the desktop driver's acceleration.
+// scrollCanvas sends the scroll of a mouse wheel or a trackpad to the scrollable object
+// under the mouse, if there is one at that position. It uses the shared scroll speed,
+// without the desktop driver's acceleration.
 func (*driver) scrollCanvas(w *window, e mouse.ScrollEvent) {
-	pos := fyne.NewPos(scale.ToFyneCoordinate(w.canvas, int(e.X)),
-		scale.ToFyneCoordinate(w.canvas, int(e.Y))+tapYOffset)
+	pos := w.canvas.pointAt(e.X, e.Y)
 
 	co, objPos, _ := w.canvas.findObjectAtPositionMatching(pos, func(object fyne.CanvasObject) bool {
 		_, ok := object.(fyne.Scrollable)
@@ -643,12 +631,16 @@ func (*driver) scrollCanvas(w *window, e mouse.ScrollEvent) {
 		return
 	}
 
+	speed := common.ScrollSpeed
+	if e.Precise {
+		speed = 1
+	}
 	wid.Scrolled(&fyne.ScrollEvent{
 		PointEvent: fyne.PointEvent{
 			Position:         objPos,
 			AbsolutePosition: pos,
 		},
-		Scrolled: fyne.NewDelta(0, e.ScrollY*common.ScrollSpeed),
+		Scrolled: fyne.NewDelta(e.ScrollX*speed, e.ScrollY*speed),
 	})
 }
 

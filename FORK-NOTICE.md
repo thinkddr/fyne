@@ -2,7 +2,7 @@
 
 This repository contains a downstream modification of
 [Fyne v2.8.5](https://github.com/fyne-io/fyne/tree/v2.8.5). This document describes
-source version `v2.8.5-sytue.5`. Published versions are listed in
+source version `v2.8.5-sytue.5` and what follows it on this branch. Published versions are listed in
 [Tags](https://github.com/thinkddr/fyne/tags); the prior release is
 [v2.8.5-sytue.4](https://github.com/thinkddr/fyne/tree/v2.8.5-sytue.4).
 It preserves the canonical Go module path `fyne.io/fyne/v2` and the upstream
@@ -23,6 +23,32 @@ Keep the license, copyright notices and disclaimer with redistributions as
 required by LICENSE. Fyne.io and its contributors do not endorse this independent
 downstream release. General upstream documentation is preserved in
 [UPSTREAM-README.md](UPSTREAM-README.md).
+
+## Pens, exact density and recent devices (after v2.8.5-sytue.5)
+
+- **Pens** (`driver/mobile/pen.go`). An object that implements `mobile.PenTarget` gets the
+  strokes of an Apple Pencil, an S Pen, an M-Pencil or a USI pen: where the tip is, its
+  pressure, the eraser end, the side button and every position measured between two events.
+  While it draws, the hand that holds the pen is ignored, and for half a second after a
+  stroke so are fingers on the same object. `mobile.PenTappable` gets the double tap of an
+  Apple Pencil. Other objects keep getting taps and drags. The S Pen sends undocumented
+  actions while its button is held; they are handled as Chromium does.
+- **Hovering is not touching.** On Android every unknown motion action was a move, so a pen
+  or a mouse over the screen could drag what had been touched last.
+- **Mouse and trackpad.** Their wheel or two finger scroll now scrolls, on Android and
+  iPadOS, and their clicks are not moved up 8 units like those of a finger.
+- **Android density.** The scale is the density of the system (`densityDpi / 160`) and not
+  the nearest of 1, 1.5, 2, 3 and 4. A layout can be up to a quarter wider or narrower than
+  before: a 1080 px wide screen at 420 dpi has 411 units and not 360. A density change
+  without a new window size, as "Display size" makes, is applied at once, and the textures
+  of the previous scale are dropped.
+- **iPadOS.** A window on a 1x external display uses a scale of 1 and not 2.
+- **120 Hz.** While something touches the screen, frames may come twice as fast. iPhones
+  also need `CADisableMinimumFrameDurationOnPhone` in Info.plist. The rest of the time the
+  limit is still 60, and on iOS the display link asks for 60 as well.
+
+No API is removed or changed. Tested with unit tests on Linux, and the Android side compiled
+with NDK 28.2. **Not tested** with a real pen, mouse, foldable or 120 Hz screen.
 
 ## Fewer wake-ups, repaints and font copies in v2.8.5-sytue.5
 
