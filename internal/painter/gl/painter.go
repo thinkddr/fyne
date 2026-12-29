@@ -4,6 +4,7 @@ package gl
 import (
 	"fmt"
 	"image"
+	"image/color"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -67,6 +68,9 @@ type painter struct {
 	maxTextureSize       int
 	clippedTextTextures  map[*canvas.Text]clippedTextTexture
 	viewportOffsetY      int // y of the viewport within the framebuffer (GL origin)
+
+	blank      bool        // nothing but the background has been painted since Clear
+	background color.Color // what Clear filled the frame with
 }
 
 // Declare conformity to Painter interface
@@ -95,7 +99,9 @@ func (p *painter) Clear() {
 	if p.ctx == nil {
 		return
 	}
-	r, g, b, a := theme.Color(theme.ColorNameBackground).RGBA()
+	p.background = theme.Color(theme.ColorNameBackground)
+	p.blank = true
+	r, g, b, a := p.background.RGBA()
 	p.ctx.ClearColor(float32(r)/max16bit, float32(g)/max16bit, float32(b)/max16bit, float32(a)/max16bit)
 	p.ctx.Clear(bitColorBuffer | bitDepthBuffer)
 	p.logError()

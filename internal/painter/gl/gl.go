@@ -10,7 +10,7 @@ import (
 
 const (
 	floatSize = 4
-	max16bit  = float32(255 * 255)
+	max16bit  = float32(0xffff)
 )
 
 // logGLError logs error in the GL renderer.

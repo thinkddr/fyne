@@ -6,7 +6,11 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
+	paint "fyne.io/fyne/v2/internal/painter"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
 )
 
 // fakeContext takes the calls that building a program and drawing a shape make.
@@ -15,6 +19,7 @@ type fakeContext struct {
 
 	linked      int // programs linked so far
 	drawn       int
+	cleared     [4]float32
 	staleErrors int // errors left over from earlier calls, until read
 }
 
@@ -87,4 +92,62 @@ func TestProgramSpecs_NameAShader(t *testing.T) {
 			t.Errorf("program %d has no shader or no buffer: %+v", id, spec)
 		}
 	}
+}
+
+func (f *fakeContext) Clear(uint32) {}
+func (f *fakeContext) ClearColor(r, g, b, a float32) {
+	f.cleared = [4]float32{r, g, b, a}
+}
+
+func TestPainter_SkipsTheBackgroundOnABlankFrame(t *testing.T) {
+	test.NewTempApp(t)
+	test.ApplyTheme(t, lightBackground{test.Theme()})
+	ctx := &fakeContext{}
+	p := NewPainter(test.NewCanvas(), nil).(*painter)
+	p.ctx = ctx
+	p.programs = new(programSet)
+	background := theme.Color(theme.ColorNameBackground)
+	drawn := func(o fyne.CanvasObject) bool {
+		before := ctx.drawn
+		o.Resize(fyne.NewSize(10, 10))
+		p.drawObject(o, fyne.NewPos(0, 0), fyne.NewSize(100, 100), nil)
+		return ctx.drawn > before
+	}
+
+	p.Clear()
+	// What is skipped has to be the very colour the frame was cleared with.
+	r, g, b, a := getFragmentColor(background)
+	if want := [4]float32{r, g, b, a}; ctx.cleared != want {
+		t.Errorf("cleared with %v, a rectangle of that colour paints %v", ctx.cleared, want)
+	}
+	wide := &paint.WideRectangle{Rectangle: canvas.NewRectangle(background), Width: 20}
+	for i, o := range []fyne.CanvasObject{container.NewStack(), widget.NewLabel("text"), canvas.NewRectangle(background), wide, canvas.NewRectangle(color.Transparent), canvas.NewRectangle(background)} {
+		if drawn(o) {
+			t.Errorf("painted the background over itself (%d)", i)
+		}
+	}
+
+	stroked := canvas.NewRectangle(background)
+	stroked.StrokeWidth, stroked.StrokeColor = 1, color.Black
+	shadowed := canvas.NewRectangle(background)
+	shadowed.Shadow = canvas.Shadow{Color: color.Black, BlurRadius: 4}
+	for i, o := range []fyne.CanvasObject{stroked, shadowed, canvas.NewRectangle(color.Black), canvas.NewCircle(background), canvas.NewRectangle(color.NRGBA{A: 9})} {
+		p.Clear()
+		if !drawn(o) {
+			t.Errorf("did not paint something that shows (%d)", i)
+		}
+		if !drawn(canvas.NewRectangle(background)) {
+			t.Errorf("did not paint the background over something else (%d)", i)
+		}
+	}
+}
+
+// lightBackground has a background light enough for a rounding error to show.
+type lightBackground struct{ fyne.Theme }
+
+func (l lightBackground) Color(n fyne.ThemeColorName, v fyne.ThemeVariant) color.Color {
+	if n == theme.ColorNameBackground {
+		return color.NRGBA{R: 0xf6, G: 0xc8, B: 0x40, A: 0xff}
+	}
+	return l.Theme.Color(n, v)
 }

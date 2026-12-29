@@ -12,15 +12,9 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/mobile"
 	"fyne.io/fyne/v2/internal"
-	"fyne.io/fyne/v2/internal/driver/mobile/gl"
 	"fyne.io/fyne/v2/internal/painter"
 	pgl "fyne.io/fyne/v2/internal/painter/gl"
 )
-
-type noContext struct{ gl.Context }
-
-func (noContext) Clear(gl.Enum)                 {}
-func (noContext) ClearColor(_, _, _, _ float32) {}
 
 type painted struct {
 	x, width       float32
@@ -34,7 +28,11 @@ type recorder struct {
 	clipSize fyne.Size
 	seen     map[string]painted
 	name     map[fyne.CanvasObject]string
+	cleared  int
 }
+
+// Clear is what tells the GL painter that it can skip the background.
+func (r *recorder) Clear() { r.cleared++ }
 
 func (r *recorder) SetOutputSize(int, int) {}
 func (r *recorder) StopClipping()          { r.clipPos, r.clipSize = fyne.Position{}, fyne.Size{} }
@@ -66,12 +64,12 @@ func TestPaintWindow_EdgeBleed(t *testing.T) {
 	c.device.safeLeft, c.device.safeRight = 84, 0
 	defer func() { c.device.safeLeft = 0 }()
 	c.Resize(fyne.NewSize(678, 466))
-	d.glctx = noContext{}
 
 	paint := func() map[string]painted {
 		r := &recorder{seen: map[string]painted{}, name: map[fyne.CanvasObject]string{bar: "bar", row: "row", card: "card"}}
 		c.SetPainter(r)
 		d.paintWindow(w, c.size)
+		assert.Equal(t, 1, r.cleared, "each frame is cleared by its painter")
 		return r.seen
 	}
 	seen := paint()

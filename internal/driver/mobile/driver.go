@@ -478,10 +478,7 @@ func (d *driver) paintWindow(window fyne.Window, size fyne.Size) {
 
 	c.Painter().SetOutputSize(d.currentSize.WidthPx, d.currentSize.HeightPx)
 
-	r, g, b, a := theme.Color(theme.ColorNameBackground).RGBA()
-	max16bit := float32(255 * 255)
-	d.glctx.ClearColor(float32(r)/max16bit, float32(g)/max16bit, float32(b)/max16bit, float32(a)/max16bit)
-	d.glctx.Clear(gl.ColorBufferBit)
+	c.Painter().Clear()
 
 	var bleed *painter.EdgeBleed
 	if c.edgeBleed {

@@ -412,7 +412,44 @@ func (p *painter) drawArbitraryPolygon(polygon *canvas.ArbitraryPolygon, pos fyn
 	p.logError()
 }
 
+// isBackground reports whether painting o on a blank frame would leave it as it is. Windows are
+// usually built from a few full size rectangles of the background colour, one over the other, and
+// each one costs the GPU as much as the whole screen.
+func (p *painter) isBackground(o fyne.CanvasObject) bool {
+	switch obj := o.(type) {
+	case fyne.Widget, *fyne.Container: // their objects are painted one by one after them
+		return true
+	case *paint.WideRectangle:
+		o = obj.Rectangle
+	}
+	rect, ok := o.(*canvas.Rectangle)
+	if !ok || rect.Painter != nil || paint.IsShadowVisible(rect.Shadow) {
+		return false
+	}
+	if rect.StrokeWidth != 0 && rect.StrokeColor != nil {
+		if _, _, _, a := rect.StrokeColor.RGBA(); a != 0 {
+			return false
+		}
+	}
+	if rect.FillColor == nil {
+		return true
+	}
+	r, g, b, a := rect.FillColor.RGBA()
+	if a == 0 {
+		return true
+	}
+	br, bg, bb, ba := p.background.RGBA()
+	return a == 0xffff && r == br && g == bg && b == bb && a == ba
+}
+
 func (p *painter) drawObject(o fyne.CanvasObject, pos fyne.Position, frame fyne.Size, clip *internal.ClipItem) {
+	if p.blank {
+		if p.isBackground(o) {
+			return
+		}
+		p.blank = false
+	}
+
 	switch obj := o.(type) {
 	case *canvas.Blur:
 		p.drawBlur(obj, pos, frame)

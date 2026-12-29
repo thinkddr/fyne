@@ -24,6 +24,16 @@ required by LICENSE. Fyne.io and its contributors do not endorse this independen
 downstream release. General upstream documentation is preserved in
 [UPSTREAM-README.md](UPSTREAM-README.md).
 
+## The background is painted once (after v2.8.5-sytue.7)
+
+- **A rectangle of the background colour is not painted on a frame that is still blank**
+  (`internal/painter/gl`). A window is usually a few full size rectangles of that colour, one over the
+  other, on a frame that was cleared with it, and each costs the GPU as much as the whole screen. The first
+  thing that shows ends it, so what is painted over something else is always painted.
+- **The frame is cleared with the exact colour of the theme.** Upstream divides by 255 × 255 what goes
+  up to 65,535, so a light background came out up to two levels lighter than a rectangle of the same
+  colour. Mobile clears through the painter too, and no longer on its own.
+
 ## Hiding what is hidden (after v2.8.5-sytue.7)
 
 - **`Hide` on a canvas object that is already hidden does not ask for a frame**, and neither does moving
