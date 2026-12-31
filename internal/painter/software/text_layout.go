@@ -4,7 +4,6 @@ import (
 	"errors"
 	"image"
 	"image/color"
-	"image/draw"
 	"math"
 
 	"fyne.io/fyne/v2"
@@ -102,12 +101,15 @@ func newTextLayoutDecoration(width float32, pos fyne.Position, scale float32, in
 }
 
 func (d textLayoutDecoration) paint(scale float32, base *image.NRGBA, clip image.Rectangle) {
+	bounds := clip.Intersect(d.bounds)
+	if bounds.Empty() {
+		return
+	}
 	raw := painter.DrawLine(d.line, d.pad, func(value float32) float32 {
 		return float32(math.Round(float64(value) * float64(scale)))
 	})
-	bounds := clip.Intersect(d.bounds)
 	source := raw.Bounds().Min.Add(bounds.Min.Sub(d.bounds.Min))
-	draw.Draw(base, bounds, raw, source, draw.Over)
+	OverImage(base, bounds, raw, source)
 }
 
 func finiteLayoutCoordinate(value float32) bool {

@@ -2,7 +2,6 @@ package software
 
 import (
 	"image"
-	"image/draw"
 	"sync"
 
 	"fyne.io/fyne/v2"
@@ -99,11 +98,11 @@ func (c *canvas) Capture() image.Image {
 	bounds := image.Rect(0, 0, scale.ToScreenCoordinate(c, size.Width), scale.ToScreenCoordinate(c, size.Height))
 	img := image.NewNRGBA(bounds)
 	if !c.transparent {
-		draw.Draw(img, bounds, image.NewUniform(theme.Color(theme.ColorNameBackground)), image.Point{}, draw.Src)
+		software.FillUniform(img, bounds, theme.Color(theme.ColorNameBackground))
 	}
 
 	if c.painter != nil {
-		draw.Draw(img, bounds, c.painter.Paint(c), image.Point{}, draw.Over)
+		software.OverImage(img, bounds, c.painter.Paint(c), image.Point{})
 	}
 
 	return img

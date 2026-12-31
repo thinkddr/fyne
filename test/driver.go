@@ -1,9 +1,10 @@
 package test
 
 import (
-	"bytes"
 	"runtime"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -28,6 +29,7 @@ type driver struct {
 
 	queue     []queuedCall
 	queueLock sync.Mutex
+	queued    atomic.Int32
 }
 
 type queuedCall struct {
@@ -69,7 +71,7 @@ func NewDriverWithPainter(painter fynedriver.Painter) fyne.Driver {
 // A new test App gets a new driver, so it drops whatever was still queued.
 func (d *driver) DoFromGoroutine(f func(), wait bool) {
 	if onTestGoroutine() {
-		if wait {
+		if wait && d.queued.Load() > 0 {
 			d.runQueue()
 		}
 		f()
@@ -82,6 +84,7 @@ func (d *driver) DoFromGoroutine(f func(), wait bool) {
 	}
 	d.queueLock.Lock()
 	d.queue = append(d.queue, call)
+	d.queued.Add(1)
 	d.queueLock.Unlock()
 	if wait {
 		<-call.done
@@ -104,6 +107,7 @@ func (d *driver) runQueue() {
 		call := d.queue[0]
 		d.queue[0] = queuedCall{} // the backing array must not keep what already ran alive
 		d.queue = d.queue[1:]
+		d.queued.Add(-1)
 		d.queueLock.Unlock()
 
 		call.f()
@@ -115,21 +119,54 @@ func (d *driver) runQueue() {
 
 // synchronise runs the calls queued by other goroutines, if we are on the test goroutine.
 func synchronise() {
-	if d, ok := fyne.CurrentApp().Driver().(*driver); ok && onTestGoroutine() {
+	if d, ok := fyne.CurrentApp().Driver().(*driver); ok && d.queued.Load() > 0 && onTestGoroutine() {
 		d.runQueue()
 	}
+}
+
+var testFrameCache sync.Map // map[uintptr]bool
+
+func isTestEntryPC(pc uintptr) bool {
+	if v, ok := testFrameCache.Load(pc); ok {
+		return v.(bool)
+	}
+	fn := runtime.FuncForPC(pc)
+	match := false
+	if fn != nil {
+		name := fn.Name()
+		match = strings.HasPrefix(name, "testing.") || name == "main.main"
+	}
+	testFrameCache.Store(pc, match)
+	return match
 }
 
 // onTestGoroutine reports whether the caller runs on a goroutine of the testing package
 // (a test, a subtest, a benchmark, TestMain) rather than on one the code under test started.
 func onTestGoroutine() bool {
-	buf := make([]byte, 8<<10)
-	n := runtime.Stack(buf, false)
-	for n == len(buf) { // the testing frames are at the bottom: never look at a truncated stack
-		buf = make([]byte, 2*len(buf))
-		n = runtime.Stack(buf, false)
+	var pcs [64]uintptr
+	n := runtime.Callers(2, pcs[:])
+	if n == len(pcs) {
+		big := make([]uintptr, 256)
+		for {
+			n = runtime.Callers(2, big)
+			if n < len(big) {
+				break
+			}
+			big = make([]uintptr, len(big)*2)
+		}
+		for i := n - 1; i >= 0; i-- {
+			if isTestEntryPC(big[i]) {
+				return true
+			}
+		}
+		return false
 	}
-	return bytes.Contains(buf[:n], []byte("\ntesting.")) || bytes.Contains(buf[:n], []byte("\nmain.main()"))
+	for i := n - 1; i >= 0; i-- {
+		if isTestEntryPC(pcs[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *driver) AbsolutePositionForObject(co fyne.CanvasObject) fyne.Position {

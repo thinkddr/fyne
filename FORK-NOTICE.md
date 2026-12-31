@@ -24,6 +24,17 @@ required by LICENSE. Fyne.io and its contributors do not endorse this independen
 downstream release. General upstream documentation is preserved in
 [UPSTREAM-README.md](UPSTREAM-README.md).
 
+## Fast software painter and test synchronisation (v2.8.5-sytue.9)
+
+- **Direct `*image.NRGBA` Porter-Duff `Src` and `Over` paths** (`internal/painter/software`, `driver/software`).
+  Go's standard `image/draw` package only specializes `*image.RGBA` destinations and falls back to per-pixel
+  `RGBA64` interface dispatch for `*image.NRGBA`. Operating directly on `Pix` slices with row-copy fast paths for
+  uniform fills and early returns on empty clipped bounds produces identical pixels while sharply cutting software
+  capture overhead, especially under `-race`.
+- **Zero-allocation `synchronise()` when the test driver queue is empty** (`test/driver.go`). An atomic pending
+  counter avoids walking the call stack when nothing is queued, and `onTestGoroutine` uses `runtime.Callers` with a
+  PC cache instead of formatting an 8 KiB stack trace with `runtime.Stack`.
+
 ## The background is painted once (after v2.8.5-sytue.7)
 
 - **A rectangle of the background colour is not painted on a frame that is still blank**

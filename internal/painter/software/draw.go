@@ -32,6 +32,9 @@ func drawBlur(c fyne.Canvas, blurObj *canvas.Blur, pos fyne.Position, base *imag
 	scaledHeight := scale.ToScreenCoordinate(c, blurObj.Size().Height)
 	scaledX, scaledY := toScreenPos(c, pos.X), toScreenPos(c, pos.Y)
 	bounds := clip.Intersect(image.Rect(scaledX, scaledY, scaledX+scaledWidth, scaledY+scaledHeight))
+	if bounds.Empty() {
+		return
+	}
 
 	crop := base.SubImage(bounds)
 	blurred := blur.Gaussian(crop, float64(blurObj.Radius*c.Scale()))
@@ -42,7 +45,7 @@ func drawBlur(c fyne.Canvas, blurObj *canvas.Blur, pos fyne.Position, base *imag
 		applyRoundedCorners(blurred, cornerRadius*c.Scale())
 	}
 
-	draw.Draw(base, base.Bounds(), blurred, image.Point{}, draw.Over)
+	OverImage(base, base.Bounds(), blurred, image.Point{})
 }
 
 func drawArc(c fyne.Canvas, arc *canvas.Arc, pos fyne.Position, base *image.NRGBA, clip image.Rectangle) {
@@ -51,6 +54,9 @@ func drawArc(c fyne.Canvas, arc *canvas.Arc, pos fyne.Position, base *image.NRGB
 	scaledHeight := scale.ToScreenCoordinate(c, arc.Size().Height+pad*2)
 	scaledX, scaledY := toScreenPos(c, pos.X-pad), toScreenPos(c, pos.Y-pad)
 	bounds := clip.Intersect(image.Rect(scaledX, scaledY, scaledX+scaledWidth, scaledY+scaledHeight))
+	if bounds.Empty() {
+		return
+	}
 
 	raw := painter.DrawArc(arc, pad, func(in float32) float32 {
 		return float32(math.Round(float64(in) * float64(c.Scale())))
@@ -64,7 +70,7 @@ func drawArc(c fyne.Canvas, arc *canvas.Arc, pos fyne.Position, base *image.NRGB
 	if scaledY < 0 {
 		offY = -scaledY
 	}
-	draw.Draw(base, bounds, raw, image.Point{offX, offY}, draw.Over)
+	OverImage(base, bounds, raw, image.Point{offX, offY})
 }
 
 func drawCircle(c fyne.Canvas, circle *canvas.Circle, pos fyne.Position, base *image.NRGBA, clip image.Rectangle) {
@@ -74,13 +80,16 @@ func drawCircle(c fyne.Canvas, circle *canvas.Circle, pos fyne.Position, base *i
 	scaledX, scaledY := toScreenPos(c, pos.X-pad), toScreenPos(c, pos.Y-pad)
 	bounds := clip.Intersect(image.Rect(scaledX, scaledY, scaledX+scaledWidth, scaledY+scaledHeight))
 
-	raw := painter.DrawCircle(circle, pad, func(in float32) float32 {
-		return float32(math.Round(float64(in) * float64(c.Scale())))
-	})
-
 	if painter.IsShadowVisible(circle.Shadow) {
 		drawShadow(c, circle, circle.Size(), circle.Shadow, pad, base, clip, pos)
 	}
+	if bounds.Empty() {
+		return
+	}
+
+	raw := painter.DrawCircle(circle, pad, func(in float32) float32 {
+		return float32(math.Round(float64(in) * float64(c.Scale())))
+	})
 
 	// the clip intersect above cannot be negative, so we may need to compensate
 	offX, offY := 0, 0
@@ -90,7 +99,7 @@ func drawCircle(c fyne.Canvas, circle *canvas.Circle, pos fyne.Position, base *i
 	if scaledY < 0 {
 		offY = -scaledY
 	}
-	draw.Draw(base, bounds, raw, image.Point{offX, offY}, draw.Over)
+	OverImage(base, bounds, raw, image.Point{offX, offY})
 }
 
 func drawGradient(c fyne.Canvas, g gradient, pos fyne.Position, base *image.NRGBA, clip image.Rectangle) {
@@ -196,6 +205,9 @@ func drawBezierCurve(c fyne.Canvas, bezierCurve *canvas.BezierCurve, pos fyne.Po
 	scaledHeight := scale.ToScreenCoordinate(c, bezierCurve.Size().Height+pad*2)
 	scaledX, scaledY := toScreenPos(c, pos.X-pad), toScreenPos(c, pos.Y-pad)
 	bounds := clip.Intersect(image.Rect(scaledX, scaledY, scaledX+scaledWidth, scaledY+scaledHeight))
+	if bounds.Empty() {
+		return
+	}
 
 	raw := painter.DrawBezierCurve(bezierCurve, pad, func(in float32) float32 {
 		return float32(math.Round(float64(in) * float64(c.Scale())))
@@ -209,7 +221,7 @@ func drawBezierCurve(c fyne.Canvas, bezierCurve *canvas.BezierCurve, pos fyne.Po
 	if scaledY < 0 {
 		offY = -scaledY
 	}
-	draw.Draw(base, bounds, raw, image.Point{offX, offY}, draw.Over)
+	OverImage(base, bounds, raw, image.Point{offX, offY})
 }
 
 func drawLine(c fyne.Canvas, line *canvas.Line, pos fyne.Position, base *image.NRGBA, clip image.Rectangle) {
@@ -218,6 +230,9 @@ func drawLine(c fyne.Canvas, line *canvas.Line, pos fyne.Position, base *image.N
 	scaledHeight := scale.ToScreenCoordinate(c, line.Size().Height+pad*2)
 	scaledX, scaledY := toScreenPos(c, pos.X-pad), toScreenPos(c, pos.Y-pad)
 	bounds := clip.Intersect(image.Rect(scaledX, scaledY, scaledX+scaledWidth, scaledY+scaledHeight))
+	if bounds.Empty() {
+		return
+	}
 
 	raw := painter.DrawLine(line, pad, func(in float32) float32 {
 		return float32(math.Round(float64(in) * float64(c.Scale())))
@@ -231,15 +246,18 @@ func drawLine(c fyne.Canvas, line *canvas.Line, pos fyne.Position, base *image.N
 	if scaledY < 0 {
 		offY = -scaledY
 	}
-	draw.Draw(base, bounds, raw, image.Point{offX, offY}, draw.Over)
+	OverImage(base, bounds, raw, image.Point{offX, offY})
 }
 
 func drawTex(x, y, width, height int, base *image.NRGBA, tex image.Image, clip image.Rectangle, alpha float64) {
 	outBounds := image.Rect(x, y, x+width, y+height)
 	clippedBounds := clip.Intersect(outBounds)
+	if clippedBounds.Empty() {
+		return
+	}
 	srcPt := image.Point{X: clippedBounds.Min.X - outBounds.Min.X, Y: clippedBounds.Min.Y - outBounds.Min.Y}
 	if alpha == 1.0 {
-		draw.Draw(base, clippedBounds, tex, srcPt, draw.Over)
+		OverImage(base, clippedBounds, tex, srcPt)
 	} else {
 		mask := &image.Uniform{C: color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: uint8(float64(0xff) * alpha)}}
 		draw.DrawMask(base, clippedBounds, tex, srcPt, mask, srcPt, draw.Over)
@@ -254,15 +272,11 @@ func drawText(c fyne.Canvas, text *canvas.Text, pos fyne.Position, base *image.N
 	bounds := text.MinSize()
 	width := scale.ToScreenCoordinate(c, bounds.Width+painter.VectorPad(text)) // potentially italic overspill
 	height := scale.ToScreenCoordinate(c, bounds.Height+painter.TextVectorPad) // space below for descenders / underline
-	txtImg := image.NewRGBA(image.Rect(0, 0, width, height))
 
 	color := text.Color
 	if color == nil {
 		color = theme.Color(theme.ColorNameForeground)
 	}
-
-	face := painter.CachedFontFace(text.TextStyle, text.FontSource, text)
-	painter.DrawString(txtImg, text.Text, color, face.Fonts, text.TextSize, c.Scale(), text.TextStyle)
 
 	size := text.Size()
 	offsetX := float32(0)
@@ -280,8 +294,13 @@ func drawText(c fyne.Canvas, text *canvas.Text, pos fyne.Position, base *image.N
 	scaledY := toScreenPos(c, pos.Y+offsetY)
 	imgBounds := image.Rect(scaledX, scaledY, scaledX+width, scaledY+height)
 	clippedBounds := clip.Intersect(imgBounds)
-	srcPt := image.Point{X: clippedBounds.Min.X - imgBounds.Min.X, Y: clippedBounds.Min.Y - imgBounds.Min.Y}
-	draw.Draw(base, clippedBounds, txtImg, srcPt, draw.Over)
+	if !clippedBounds.Empty() {
+		txtImg := image.NewRGBA(image.Rect(0, 0, width, height))
+		face := painter.CachedFontFace(text.TextStyle, text.FontSource, text)
+		painter.DrawString(txtImg, text.Text, color, face.Fonts, text.TextSize, c.Scale(), text.TextStyle)
+		srcPt := image.Point{X: clippedBounds.Min.X - imgBounds.Min.X, Y: clippedBounds.Min.Y - imgBounds.Min.Y}
+		OverImage(base, clippedBounds, txtImg, srcPt)
+	}
 
 	if text.TextStyle.Underline || text.TextStyle.Strikethrough {
 		_, baseline := cache.GetFontMetrics(text.Text, text.TextSize, text.TextStyle, text.FontSource, cache.WidgetScopeID(text))
@@ -322,13 +341,16 @@ func drawOblongStroke(c fyne.Canvas, obj fyne.CanvasObject, width, height float3
 	scaledX, scaledY := toScreenPos(c, pos.X-pad), toScreenPos(c, pos.Y-pad)
 	bounds := clip.Intersect(image.Rect(scaledX, scaledY, scaledX+scaledWidth, scaledY+scaledHeight))
 
-	raw := painter.DrawRectangle(obj.(*canvas.Rectangle), width, height, pad, func(in float32) float32 {
-		return float32(math.Round(float64(in) * float64(c.Scale())))
-	})
-
 	if painter.IsShadowVisible(shadow) {
 		drawShadow(c, obj, fyne.NewSize(width, height), shadow, pad, base, clip, pos)
 	}
+	if bounds.Empty() {
+		return
+	}
+
+	raw := painter.DrawRectangle(obj.(*canvas.Rectangle), width, height, pad, func(in float32) float32 {
+		return float32(math.Round(float64(in) * float64(c.Scale())))
+	})
 
 	// the clip intersect above cannot be negative, so we may need to compensate
 	offX, offY := 0, 0
@@ -338,7 +360,7 @@ func drawOblongStroke(c fyne.Canvas, obj fyne.CanvasObject, width, height float3
 	if scaledY < 0 {
 		offY = -scaledY
 	}
-	draw.Draw(base, bounds, raw, image.Point{offX, offY}, draw.Over)
+	OverImage(base, bounds, raw, image.Point{offX, offY})
 }
 
 func drawPolygon(c fyne.Canvas, polygon *canvas.RegularPolygon, pos fyne.Position, base *image.NRGBA, clip image.Rectangle) {
@@ -347,6 +369,9 @@ func drawPolygon(c fyne.Canvas, polygon *canvas.RegularPolygon, pos fyne.Positio
 	scaledHeight := scale.ToScreenCoordinate(c, polygon.Size().Height+pad*2)
 	scaledX, scaledY := toScreenPos(c, pos.X-pad), toScreenPos(c, pos.Y-pad)
 	bounds := clip.Intersect(image.Rect(scaledX, scaledY, scaledX+scaledWidth, scaledY+scaledHeight))
+	if bounds.Empty() {
+		return
+	}
 
 	raw := painter.DrawPolygon(polygon, pad, func(in float32) float32 {
 		return float32(math.Round(float64(in) * float64(c.Scale())))
@@ -360,7 +385,7 @@ func drawPolygon(c fyne.Canvas, polygon *canvas.RegularPolygon, pos fyne.Positio
 	if scaledY < 0 {
 		offY = -scaledY
 	}
-	draw.Draw(base, bounds, raw, image.Point{offX, offY}, draw.Over)
+	OverImage(base, bounds, raw, image.Point{offX, offY})
 }
 
 func drawArbitraryPolygon(c fyne.Canvas, polygon *canvas.ArbitraryPolygon, pos fyne.Position, base *image.NRGBA, clip image.Rectangle) {
@@ -369,6 +394,9 @@ func drawArbitraryPolygon(c fyne.Canvas, polygon *canvas.ArbitraryPolygon, pos f
 	scaledHeight := scale.ToScreenCoordinate(c, polygon.Size().Height+pad*2)
 	scaledX, scaledY := toScreenPos(c, pos.X-pad), toScreenPos(c, pos.Y-pad)
 	bounds := clip.Intersect(image.Rect(scaledX, scaledY, scaledX+scaledWidth, scaledY+scaledHeight))
+	if bounds.Empty() {
+		return
+	}
 
 	raw := painter.DrawArbitraryPolygon(polygon, pad, func(in float32) float32 {
 		return float32(math.Round(float64(in) * float64(c.Scale())))
@@ -382,7 +410,7 @@ func drawArbitraryPolygon(c fyne.Canvas, polygon *canvas.ArbitraryPolygon, pos f
 	if scaledY < 0 {
 		offY = -scaledY
 	}
-	draw.Draw(base, bounds, raw, image.Point{offX, offY}, draw.Over)
+	OverImage(base, bounds, raw, image.Point{offX, offY})
 }
 
 func drawRectangle(c fyne.Canvas, rect *canvas.Rectangle, pos fyne.Position, base *image.NRGBA, clip image.Rectangle) {
@@ -441,10 +469,10 @@ func drawOblong(c fyne.Canvas, obj fyne.CanvasObject, fill, stroke color.Color, 
 		drawShadow(c, obj, fyne.NewSize(width, height), shadow, 0, base, clip, pos)
 	}
 
-	if fill == nil {
+	if fill == nil || bounds.Empty() {
 		return // as in the GL painter, a nil fill draws nothing
 	}
-	draw.Draw(base, bounds, image.NewUniform(fill), image.Point{}, draw.Over)
+	overUniform(base, bounds, fill)
 }
 
 func drawEllipse(c fyne.Canvas, ellipse *canvas.Ellipse, pos fyne.Position, base *image.NRGBA, clip image.Rectangle) {
@@ -472,6 +500,9 @@ func drawEllipse(c fyne.Canvas, ellipse *canvas.Ellipse, pos fyne.Position, base
 	scaledHeight := scale.ToScreenCoordinate(c, ellipse.Size().Height+pad*2)
 	scaledX, scaledY := toScreenPos(c, pos.X-pad), toScreenPos(c, pos.Y-pad)
 	bounds := clip.Intersect(image.Rect(scaledX, scaledY, scaledX+scaledWidth, scaledY+scaledHeight))
+	if bounds.Empty() {
+		return
+	}
 
 	raw := painter.DrawEllipse(ellipse, pad, func(in float32) float32 {
 		return float32(math.Round(float64(in) * float64(c.Scale())))
@@ -485,7 +516,7 @@ func drawEllipse(c fyne.Canvas, ellipse *canvas.Ellipse, pos fyne.Position, base
 	if scaledY < 0 {
 		offY = -scaledY
 	}
-	draw.Draw(base, bounds, raw, image.Point{offX, offY}, draw.Over)
+	OverImage(base, bounds, raw, image.Point{offX, offY})
 }
 
 func drawShadow(c fyne.Canvas, obj fyne.CanvasObject, objSize fyne.Size, shadow canvas.Shadow, pad float32, base *image.NRGBA, clip image.Rectangle, pos fyne.Position) {
@@ -619,7 +650,7 @@ func drawShadow(c fyne.Canvas, obj fyne.CanvasObject, objSize fyne.Size, shadow 
 	}
 
 	srcPt := image.Point{X: shadowBounds.Min.X - screenStartX, Y: shadowBounds.Min.Y - screenStartY}
-	draw.Draw(base, shadowBounds, blurred, srcPt, draw.Over)
+	OverImage(base, shadowBounds, blurred, srcPt)
 }
 
 // applyRoundedCorners rounds the corners of the image in-place
