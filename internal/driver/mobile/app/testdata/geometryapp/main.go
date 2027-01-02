@@ -5,7 +5,7 @@ package main
 
 /*
 #cgo LDFLAGS: -framework UIKit -framework Foundation -framework GLKit
-void geometryProbeUpdate(double width, double height, double scale, int taps, double tapX, double tapY);
+void geometryProbeUpdate(double width, double height, double scale, double left, double top, double right, double bottom, int taps, double tapX, double tapY);
 */
 import "C"
 
@@ -52,8 +52,10 @@ func main() {
 				taps, last := p.taps, p.last
 				p.mu.Unlock()
 				size := w.Canvas().Size()
+				pos, content := p.Position(), p.Size()
 				scale := a.Driver().Device().SystemScaleForWindow(w)
 				C.geometryProbeUpdate(C.double(size.Width), C.double(size.Height), C.double(scale),
+					C.double(pos.X), C.double(pos.Y), C.double(size.Width-pos.X-content.Width), C.double(size.Height-pos.Y-content.Height),
 					C.int(taps), C.double(last.X), C.double(last.Y))
 			})
 		}

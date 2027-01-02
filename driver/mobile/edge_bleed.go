@@ -9,9 +9,11 @@ package mobile
 // reaches the side of that content is painted up to the side of the screen, so a bar or a
 // list does not end where the camera begins.
 //
-// It is only paint: layout, clipping and touches are the same. Rectangles with a rounded
-// corner on that side bleed only if they go from side to side, as a sheet does, and those
-// narrower than 24 units, such as marks and scroll bars, never do. It is off by default.
+// On iOS an outer vertical scroll at the bottom of the content can also paint
+// behind the home indicator. Layout, scrolling range and touches stay the same.
+// Rectangles with a rounded corner on that side bleed only if they go from side to side,
+// as a sheet does. Marks and scroll bars narrower than 24 units never bleed.
+// Edge bleed is off by default.
 type EdgeBleedCanvas interface {
 	SetEdgeBleed(bool)
 }

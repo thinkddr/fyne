@@ -563,6 +563,21 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 		orientation = scene.interfaceOrientation;
 	}
 	UIEdgeInsets inset = self.view.safeAreaInsets;
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
+	if (@available(iOS 26.0, *)) {
+		// Controls can sit on any edge. UIKit adapts one axis per query.
+		// These are absolute insets in the attached view, including its safe area.
+		UIEdgeInsets horizontal = [self.view edgeInsetsForLayoutRegion:
+			[UIViewLayoutRegion safeAreaLayoutRegionWithCornerAdaptation:UIViewLayoutRegionAdaptivityAxisHorizontal]];
+		UIEdgeInsets vertical = [self.view edgeInsetsForLayoutRegion:
+			[UIViewLayoutRegion safeAreaLayoutRegionWithCornerAdaptation:UIViewLayoutRegionAdaptivityAxisVertical]];
+		inset.left = MAX(inset.left, horizontal.left);
+		inset.right = MAX(inset.right, horizontal.right);
+		inset.top = MAX(inset.top, vertical.top);
+		inset.bottom = MAX(inset.bottom, vertical.bottom);
+	}
+#endif
+	CGFloat home = inset.bottom;
 	if (!CGRectIsNull(self.keyboardFrame)) {
 		CGRect keyboard = [self.view convertRect:self.keyboardFrame fromCoordinateSpace:window.screen.coordinateSpace];
 		CGFloat bottom = ios_keyboard_bottom_inset(bounds.size.width, bounds.size.height,
@@ -573,7 +588,8 @@ void completeBackgroundRefresh(uintptr_t handle, bool ok, double next) {
 	setScreen((float)scale);
 	updateConfig(width, height, orientation,
 		ios_view_pixels(inset.top, scale), ios_view_pixels(inset.bottom, scale),
-		ios_view_pixels(inset.left, scale), ios_view_pixels(inset.right, scale));
+		ios_view_pixels(inset.left, scale), ios_view_pixels(inset.right, scale),
+		ios_view_pixels(home, scale));
 }
 
 - (void)viewDidLayoutSubviews {

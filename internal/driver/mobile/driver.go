@@ -8,6 +8,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	fynecanvas "fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/mobile"
 	"fyne.io/fyne/v2/internal"
 	"fyne.io/fyne/v2/internal/animation"
@@ -307,6 +308,7 @@ func (d *driver) handleSizeEvent(e size.Event, current *window, c *canvas) {
 	dev.safeTop = e.InsetTopPx
 	dev.safeLeft = e.InsetLeftPx
 	dev.safeBottom = e.InsetBottomPx
+	dev.homeInset = e.HomeInsetPx
 	dev.safeRight = e.InsetRightPx
 	c.setScale(fyne.CurrentDevice().SystemScaleForWindow(nil))
 	c.Painter().SetFrameBufferScale(1.0)
@@ -472,6 +474,18 @@ func (d *driver) onStop() {
 	}
 }
 
+// A scrolling page continues behind the home indicator while its last row
+// can still scroll fully into reach. Only the paint clip changes. Nested clips,
+// horizontal scrollers, sheets, fixed controls and hit testing keep their bounds.
+func scrollClip(obj fyne.CanvasObject, pos fyne.Position, extent fyne.Size, bottom, home float32) fyne.Size {
+	scroll, ok := obj.(*container.Scroll)
+	if ok && (scroll.Direction == container.ScrollVerticalOnly || scroll.Direction == container.ScrollBoth) &&
+		math.Abs(float64(pos.Y+extent.Height-bottom)) <= 0.5 {
+		extent.Height += home
+	}
+	return extent
+}
+
 func (d *driver) paintWindow(window fyne.Window, size fyne.Size) {
 	clips := &internal.ClipStack{}
 	c := window.Canvas().(*canvas)
@@ -481,13 +495,18 @@ func (d *driver) paintWindow(window fyne.Window, size fyne.Size) {
 	c.Painter().Clear()
 
 	var bleed *painter.EdgeBleed
+	home := c.ScrollUnderlay()
 	if c.edgeBleed {
 		bleed = painter.NewEdgeBleed(c)
 	}
 	draw := func(node *common.RenderCacheNode, pos fyne.Position) {
 		obj := node.Obj()
 		if intdriver.IsClip(obj) {
-			inner := clips.Push(pos, obj.Size())
+			extent := obj.Size()
+			if home > 0 && clips.Top() == nil {
+				extent = scrollClip(obj, pos, extent, size.Height-home, home)
+			}
+			inner := clips.Push(pos, extent)
 			c.Painter().StartClipping(inner.Rect())
 		}
 
@@ -500,6 +519,9 @@ func (d *driver) paintWindow(window fyne.Window, size fyne.Size) {
 		c.Painter().Paint(obj, pos, size, clips.Top())
 	}
 	afterDraw := func(node *common.RenderCacheNode, pos fyne.Position) {
+		if home > 0 && node.Obj() == c.content {
+			home = 0 // Never extend a menu or an overlay that follows the content tree.
+		}
 		if intdriver.IsClip(node.Obj()) {
 			c.Painter().StopClipping()
 			clips.Pop()

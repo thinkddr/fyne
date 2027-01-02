@@ -53,7 +53,7 @@
 }
 @end
 
-void geometryProbeUpdate(double width, double height, double scale, int taps, double tapX, double tapY) {
+void geometryProbeUpdate(double width, double height, double scale, double left, double top, double right, double bottom, int taps, double tapX, double tapY) {
 	dispatch_async(dispatch_get_main_queue(), ^{
 		id delegate = UIApplication.sharedApplication.delegate;
 		UIWindow *window = [delegate window];
@@ -72,7 +72,18 @@ void geometryProbeUpdate(double width, double height, double scale, int taps, do
 		}
 		GLKView *view = (GLKView *)container.content.view;
 		CGRect frame = [view convertRect:view.bounds toView:window];
+		// Compare the actual unpadded Fyne content with both UIKit layout regions
+		// in the GL view's own coordinates, including when it occupies only part of the window.
+		UIEdgeInsets horizontal = view.safeAreaInsets, vertical = horizontal;
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
+		if (@available(iOS 26.0, *)) {
+			horizontal = [view edgeInsetsForLayoutRegion:[UIViewLayoutRegion safeAreaLayoutRegionWithCornerAdaptation:UIViewLayoutRegionAdaptivityAxisHorizontal]];
+			vertical = [view edgeInsetsForLayoutRegion:[UIViewLayoutRegion safeAreaLayoutRegionWithCornerAdaptation:UIViewLayoutRegionAdaptivityAxisVertical]];
+		}
+#endif
 		NSDictionary *report = @{
+			@"contentInsets": @[@(left), @(top), @(right), @(bottom)],
+			@"cornerInsets": @[@(horizontal.left), @(vertical.top), @(horizontal.right), @(vertical.bottom)],
 			@"goWidth": @(width), @"goHeight": @(height), @"goScale": @(scale),
 			@"viewWidth": @(view.bounds.size.width), @"viewHeight": @(view.bounds.size.height),
 			@"frameX": @(frame.origin.x), @"frameY": @(frame.origin.y),

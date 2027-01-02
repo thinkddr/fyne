@@ -3,6 +3,7 @@ package widget
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"sort"
 
 	"fyne.io/fyne/v2"
@@ -500,8 +501,16 @@ func (l *listLayout) calculateVisibleRowHeights(itemHeight float32, length int, 
 	isVisible := false
 	l.visibleRowHeights = l.visibleRowHeights[:0]
 
-	if l.list.scroller.Size().Height <= 0 {
+	viewport := l.list.scroller.Size().Height
+	if viewport <= 0 {
 		return offY, minRow
+	}
+	// Include partly visible rows behind the iOS home indicator. The painter
+	// still clips inner lists. Keep the actual viewport for scrolling to the end.
+	if runtime.GOOS == "ios" {
+		if c, ok := fyne.CurrentApp().Driver().CanvasForObject(l.list).(interface{ ScrollUnderlay() float32 }); ok {
+			viewport += c.ScrollUnderlay()
+		}
 	}
 
 	padding := th.Size(theme.SizeNamePadding)
@@ -511,7 +520,7 @@ func (l *listLayout) calculateVisibleRowHeights(itemHeight float32, length int, 
 
 		offY = float32(math.Floor(float64(l.list.offsetY/paddedItemHeight))) * paddedItemHeight
 		minRow = int(math.Floor(float64(offY / paddedItemHeight)))
-		maxRow := int(math.Ceil(float64((offY + l.list.scroller.Size().Height) / paddedItemHeight)))
+		maxRow := int(math.Ceil(float64((offY + viewport) / paddedItemHeight)))
 
 		if minRow > length-1 {
 			minRow = length - 1
@@ -544,7 +553,7 @@ func (l *listLayout) calculateVisibleRowHeights(itemHeight float32, length int, 
 			offY = rowOffset
 			isVisible = true
 		}
-		if rowOffset >= l.list.offsetY+l.list.scroller.Size().Height {
+		if rowOffset >= l.list.offsetY+viewport {
 			break
 		}
 

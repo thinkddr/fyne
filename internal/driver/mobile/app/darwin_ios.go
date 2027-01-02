@@ -139,7 +139,7 @@ func setScreen(scale float32) {
 }
 
 //export updateConfig
-func updateConfig(width, height, orientation, top, bottom, left, right int32) {
+func updateConfig(width, height, orientation, top, bottom, left, right, home int32) {
 	// UIKit sends the current view pixels, already oriented and scaled.
 	// Orientation describes them; it must not rotate the dimensions again.
 	o := size.OrientationUnknown
@@ -157,6 +157,7 @@ func updateConfig(width, height, orientation, top, bottom, left, right int32) {
 		HeightPt:      float32(height) / pixelsPerPt,
 		InsetTopPx:    int(top),
 		InsetBottomPx: int(bottom),
+		HomeInsetPx:   int(home),
 		InsetLeftPx:   int(left),
 		InsetRightPx:  int(right),
 		PixelsPerPt:   pixelsPerPt,

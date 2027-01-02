@@ -108,6 +108,15 @@ func (c *canvas) SetEdgeBleed(on bool) {
 	c.SetDirty()
 }
 
+// ScrollUnderlay is the extra visible height for a page reaching the home
+// indicator. A docked keyboard replaces the bottom of the interactive area.
+func (c *canvas) ScrollUnderlay() float32 {
+	if !c.edgeBleed || c.device == nil || c.scale <= 0 || c.device.homeInset != c.device.safeBottom {
+		return 0
+	}
+	return float32(c.device.homeInset) / c.scale
+}
+
 // paintToTheEdge paints rect up to the side of the screen if it is one of those that bleed.
 func (c *canvas) paintToTheEdge(bleed *painter.EdgeBleed, rect *fynecanvas.Rectangle, pos fyne.Position, frame fyne.Size, clip *internal.ClipItem) bool {
 	wide, widePos, wideClip := bleed.Prolong(rect, pos, clip)

@@ -24,6 +24,17 @@ required by LICENSE. Fyne.io and its contributors do not endorse this independen
 downstream release. General upstream documentation is preserved in
 [UPSTREAM-README.md](UPSTREAM-README.md).
 
+## UIKit corners and scrollable edges (v2.8.5-sytue.10)
+
+- On iOS 26 and later, use the attached view's corner-adapted safe area on both
+  axes. Earlier systems use the view's standard safe area. The keyboard can
+  increase the bottom inset independently.
+- With mobile edge bleed enabled, outer vertical scrollers at the bottom of the
+  page can draw through the home indicator area. The same content still scrolls
+  fully into the interactive area. Nested clips and overlays keep their bounds.
+- The UIKit geometry probe compares all four edges of the actual Fyne content
+  against UIKit during rotation and window resizing.
+
 ## Fast software painter and test synchronisation (v2.8.5-sytue.9)
 
 - **Direct `*image.NRGBA` Porter-Duff `Src` and `Over` paths** (`internal/painter/software`, `driver/software`).

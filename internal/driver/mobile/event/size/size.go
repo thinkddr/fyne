@@ -48,6 +48,9 @@ type Event struct {
 	// The inset can be caused by status bars, button overlays or devices cutouts.
 	InsetTopPx, InsetBottomPx, InsetLeftPx, InsetRightPx int
 
+	// HomeInsetPx is the iOS bottom safe area before a docked keyboard covers it.
+	HomeInsetPx int
+
 	// DarkMode is set to true if this window is currently shown in the OS configured dark / night mode.
 	DarkMode bool
 }

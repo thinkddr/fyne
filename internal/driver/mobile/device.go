@@ -10,6 +10,7 @@ import (
 type device struct {
 	safeTop, safeLeft, safeBottom, safeRight int
 
+	homeInset     int
 	keyboardShown bool
 }
 

@@ -93,3 +93,26 @@ func TestPaintWindow_EdgeBleed(t *testing.T) {
 	c.Resize(fyne.NewSize(466, 678))
 	assert.Equal(t, painted{x: 0, width: 466}, paint()["bar"])
 }
+
+func TestHomeIndicatorScrollClip(t *testing.T) {
+	c := &canvas{device: &device{safeBottom: 102, homeInset: 102}, scale: 3}
+	assert.Zero(t, c.ScrollUnderlay())
+	c.SetEdgeBleed(true)
+	assert.Equal(t, float32(34), c.ScrollUnderlay())
+	c.device.safeBottom = 900 // docked keyboard
+	assert.Zero(t, c.ScrollUnderlay())
+	c.device.safeBottom, c.device.homeInset = 60, 60 // landscape
+	assert.Equal(t, float32(20), c.ScrollUnderlay())
+
+	page := container.NewVScroll(fynecanvas.NewRectangle(color.White))
+	extent := fyne.NewSize(750, 308)
+	page.Resize(extent)
+	clip := func(y float32) fyne.Size {
+		return scrollClip(page, fyne.NewPos(62, y), extent, 382, c.ScrollUnderlay())
+	}
+	assert.Equal(t, fyne.NewSize(750, 328), clip(74))
+	assert.Equal(t, extent, page.Size())
+	assert.Equal(t, extent, clip(30), "fixed footer below")
+	page.Direction = container.ScrollHorizontalOnly
+	assert.Equal(t, extent, clip(74))
+}

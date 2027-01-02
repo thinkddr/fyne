@@ -60,7 +60,9 @@ func TestIOSGeometryUsesTheAttachedView(t *testing.T) {
 		"viewDidLayoutSubviews", "viewSafeAreaInsetsDidChange", "UIKeyboardWillChangeFrameNotification",
 		"fromCoordinateSpace:window.screen.coordinateSpace", "ios_keyboard_bottom_inset",
 		"ios_drawable_pixels(bounds.size.width, scale)", "ios_drawable_pixels(bounds.size.height, scale)",
-		"ios_view_pixels(inset.top, scale)",
+		"ios_view_pixels(inset.top, scale)", "ios_view_pixels(home, scale)",
+		"self.view edgeInsetsForLayoutRegion:", "safeAreaLayoutRegionWithCornerAdaptation:",
+		"UIViewLayoutRegionAdaptivityAxisHorizontal", "UIViewLayoutRegionAdaptivityAxisVertical",
 		"CGFloat scale = view.contentScaleFactor", "locationInView:view",
 		"sendTouches(TOUCH_TYPE_CANCEL, touches, self.view)",
 	} {

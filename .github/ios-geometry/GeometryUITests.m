@@ -20,6 +20,15 @@
 		double nativeScale = [r[@"viewScale"] doubleValue];
 		double width = [r[@"drawableWidth"] doubleValue];
 		double height = [r[@"drawableHeight"] doubleValue];
+		NSArray *content = r[@"contentInsets"], *corners = r[@"cornerInsets"];
+		if (content.count != 4 || corners.count != 4) {
+			return NO;
+		}
+		for (NSUInteger edge = 0; edge < 4; edge++) {
+			if (fabs([content[edge] doubleValue] * scale - [corners[edge] doubleValue] * nativeScale) > 1) {
+				return NO;
+			}
+		}
 		return r[@"animationsEnabled"] != nil && ![r[@"animationsEnabled"] boolValue] &&
 			[r[@"mode"] integerValue] == mode && width > 0 && height > 0 &&
 			fabs([r[@"goWidth"] doubleValue] * scale - width) <= 1 &&
